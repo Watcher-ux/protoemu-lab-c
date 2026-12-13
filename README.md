@@ -38,7 +38,7 @@ hardware into a few rows:
   bytes on one open-drain line; the one that releases a 1 but reads a 0 lets go
   and halts; the winner's byte arrives intact.
 
-The readback lemma (`tests/test_lemma_and_detect.py`) shows a clean drive never
+The readback lemma (`test/tb_selfcheck.v`) shows a clean drive never
 reads back wrong at P >= 4, the same bound as an observer.
 
 **Private memories.** No turns and no shared timing: each engine runs its own
@@ -49,20 +49,42 @@ both engines use (the host's broadcast write loads both at once).
 16-23 uo_out, 24-31 internal nets with pull-ups, so a round trip or a sniffer
 can run entirely on-chip and any lane can reach any pin.
 
+## Plan mapping (protoemu plan.mmd and CHECKLIST.md)
+
+Every piece of this repo maps to a step of the protoemu plan (the same plan as the 3D model).
+
+| Plan step | Here | Checklist |
+|---|---|---|
+| B1 ISA spec | `ISA.md` (48-bit rows, 6 lanes, readback) | 2, 7 |
+| B2 Listen semantics | engine roles; readback extends checking to the driver's own lanes | 2 |
+| B3 Reference model | replaced by the Verilog testbench (`test/tb_selfcheck.v`) | 8 |
+| B4 Assembler / toolchain | `asm/pasm.py` (`rb`, 6 lanes), `asm/isa.py`, `asm/gen_mem.py` | 7 |
+| B5 Engine RTL | `src/protoemu_engine.v`, `src/protoemu_cluster.v` (private memories, flops for now), `src/protoemu_spi.v` loader, pin map in `src/project.v` | 2, 6 |
+| D1 Fits 8x4, 60 MHz? | `synth/` (~371k µm²), gds workflow; still at 50 MHz | 6 |
+| B6 Programs | UART, SPI mode 0, I2C write, I2C clock stretching, I2C arbitration in `asm/programs/`; SPI modes 1-3 and 400 kHz not yet | 1, 5, 7 |
+| B7 Round-trip tests | `test/tb_selfcheck.v` (`make selfcheck`), `test/test.py` | 8 |
+| B8 Formal + gate-level | gate-level: gds workflow `gl_test`; single-row and readback lemmas checked exhaustively in the testbench; SymbiYosys not yet | 8 |
+| C1 Engines share the pins | per-lane pin map, internal nets; SPI next to a stretched clock in `test/test.py` | 5 |
+| C2 Identify unknown signals | groundwork: three MON engines at three baud guesses (testbench "detector") | 4 |
+| C5 Interposer (maybe) | groundwork: the pin map can put an engine between two pads or internal nets | 4 |
+| E1/E3 Docs, GDS, precheck, GL | `ISA.md`, `docs/info.md`, gds workflow | 6, 9 |
+
 ## What's in the repo
+
+The layout is protoemu's, from the TT IHP template: `src/project.v` is the top, modules in `src/*.v`, `test/` with cocotb and the Makefile, `info.yaml` at 8x4, `docs/info.md`.
 
 | Path | What |
 |---|---|
+| `src/project.v` | top `tt_um_watcher_protoemu_c`: registers, loader, pin map, run mask |
 | `src/protoemu_engine.v` | one engine (48-bit rows, 6 lanes, readback, async `rst_n`) |
 | `src/protoemu_cluster.v` | NENG engines, each with a private program memory |
 | `src/protoemu_spi.v` | host SPI target (mode 0) |
-| `src/project.v` | `tt_um_watcher_protoemu_c`: registers, loader, pin map, run mask |
-| `model/protoemu.py` | cycle-accurate Python reference model |
-| `asm/pasm.py`, `asm/programs/` | assembler; UART, SPI mode 0, I2C write, clock stretching, arbitration |
-| `tests/` | model tests: round trips, broken waveforms, readback lemma, stretching, arbitration |
-| `test/engine/` | RTL vs model, cycle for cycle (3 engines, random 48-bit programs) |
-| `test/test.py` | top-level tests through the pins only (also run on the gate-level netlist) |
+| `test/tb_selfcheck.v` | **pure-Verilog self-checking testbench** (`make selfcheck`): round trips, broken waveforms, watchdog, detector, lemma, arbitration, clock stretching, readback lemma |
+| `test/test.py`, `test/tb.v`, `test/Makefile` | template cocotb tests through the pins only (also run on the gate-level netlist) |
+| `asm/pasm.py`, `asm/isa.py`, `asm/programs/` | assembler and row encoding; UART, SPI mode 0, I2C write, clock stretching, arbitration |
+| `asm/gen_mem.py` → `test/programs/` | assembled programs as `.mem` files for the Verilog testbench |
 | `synth/` | yosys area estimate against the IHP SG13G2 liberty |
+| `ISA.md`, `NOTES.md`, `docs/info.md` | row format and timing; walkthrough and plan mapping; datasheet |
 
 ## Numbers (Dec 13 2026, yosys + abc, typical corner, before placement)
 
@@ -76,21 +98,17 @@ can run entirely on-chip and any lane can reach any pin.
   choice is still open; one macro per engine is what this variant would need.
 * Clock: `src/config.json` still has the template's 20 ns (50 MHz); the board runs
   at 60 MHz.
-* The GDS viewer job is skipped while the repo is private (GitHub Pages isn't
-  available); it runs again once the repo is public.
 
 ## Run it
 
 ```
-pip install -r test/requirements.txt hypothesis
-python -m pytest -q tests            # model
-python test/engine/run.py            # RTL vs model
-cd test && make selfcheck            # pure Verilog: UART, SPI, I2C round trips (self-checking)
-cd test && make                      # top level, through the pins (cocotb)
+cd test && make selfcheck            # pure Verilog, self-checking (Icarus)
+cd test && make                      # template cocotb tests, through the pins
+python3 asm/gen_mem.py               # after editing a program
 sh synth/synth.sh                    # area
 ```
 
 ## AI use
 
 Drafted with Claude (Anthropic) from Ansh's design notes and strategy log: RTL,
-model, assembler, programs, tests and this README. Ansh reviews and decides.
+assembler, programs, testbenches and this README. Ansh reviews and decides.

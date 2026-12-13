@@ -12,7 +12,7 @@ from cocotb.clock import Clock
 from cocotb.triggers import ClockCycles, FallingEdge, RisingEdge
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-sys.path[:0] = [os.path.join(ROOT, "asm"), os.path.join(ROOT, "model")]
+sys.path[:0] = [os.path.join(ROOT, "asm")]
 import pasm  # noqa: E402
 
 PROG = os.path.join(ROOT, "asm", "programs")

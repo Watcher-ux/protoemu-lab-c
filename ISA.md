@@ -1,6 +1,6 @@
 # protoemu ISA, lab-c (v0.1-W48: 48-bit rows, 6 lanes, readback)
 
-Status: draft. Everything here runs in the Python model (`model/protoemu.py`) and in the first RTL engine (`rtl/protoemu_engine.v`), which agree cycle for cycle. Decisions that are yours are marked **OPEN**.
+Status: draft. The RTL (`src/protoemu_engine.v`) is the definition; `test/tb_selfcheck.v` checks it. Decisions that are yours are marked **OPEN**.
 
 ## 1. The idea in one paragraph
 
@@ -54,7 +54,7 @@ Inputs go through a 2-flop synchronizer. Outputs are registered.
 
 A row runs in three phases:
 
-1. **FETCH**: `fetch_latency` cycles (2 with a synchronous SRAM; the model also supports 1).
+1. **FETCH**: `fetch_latency` cycles (2 with a synchronous SRAM).
 2. **SYNC** (only if `sync_edge != none` and this engine is **not** the timing owner): wait for the edge on `sync_lane`. If the watchdog is on and the row isn't `nowdt`, a wait longer than `wdt` cycles raises `TIMEOUT`.
 3. **EXEC**, lasting D cycles:
    * cycle 0: apply drives. Owner lanes drive; lanes owned by the other party are released. Open-drain lanes drive 0 or release, never drive 1.
@@ -106,7 +106,7 @@ Example sizes: UART 4 rows, SPI mode 0 full duplex 8 rows, I2C write with ACK 21
 ## 6. Multiple engines: pins and SRAM (sketch for phase 2)
 
 * **Pins.** Each engine's 4 lanes go through a pin map (5 bits per lane, to any of the 24 pads). Inputs are shared freely: any number of MON engines can watch the same pins. Outputs: each output pad has a small owner register naming the engine that may drive it, so two engines can never fight. On TT, only the 8 `uio` pads are bidirectional, so open-drain lanes (I2C) must map to `uio`; `ui_in` pads are good for sniff-only lanes and `uo_out` for push-pull outputs.
-* **SRAM.** One program image, shared. Each engine fetches only at row boundaries (one read per row, and rows last many cycles), so a single-port SRAM can serve several engines. **OPEN:** fixed time slots (fetch takes N cycles for every engine: deterministic, the model handles it as `fetch_latency=N`) versus first-come arbitration (faster, but row timing then depends on what other engines do, which breaks cycle-exact round trips). I recommend fixed slots.
+* **SRAM.** One program image, shared. Each engine fetches only at row boundaries (one read per row, and rows last many cycles), so a single-port SRAM can serve several engines. **OPEN:** fixed time slots (fetch takes N cycles for every engine: deterministic) versus first-come arbitration (faster, but row timing then depends on what other engines do, which breaks cycle-exact round trips). I recommend fixed slots.
 * **Loopback.** An internal mux that ties engine A's outputs to engine B's inputs gives the on-silicon round-trip self-test (strategy #12).
 
 ## 7. Host interface sketch

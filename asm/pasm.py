@@ -22,8 +22,8 @@ import re
 import sys
 from dataclasses import dataclass, field
 
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "model"))
-import protoemu as pe  # noqa: E402
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import isa as pe  # noqa: E402
 
 OPS = {"-": pe.NOP, "0": pe.C0, "1": pe.C1, "D": pe.DAT}
 PARTY = {"A": pe.A, "B": pe.B}
@@ -48,20 +48,6 @@ class Program:
     labels: dict
     source: list = field(default_factory=list)
     role_errvec: dict = field(default_factory=dict)   # e.g. {"A": row}
-
-    def engine(self, role, periods=None, nets=None, base=0, **kw):
-        """Instantiate an engine running this program. `base` relocates the
-        program inside a shared image (labels are absolute after relocation)."""
-        p = dict(self.periods)
-        if periods:
-            p.update(periods)
-        per = [p.get("P0", 1), p.get("P1", 1), p.get("P2", 1)]
-        rname = {pe.A: "A", pe.B: "B", pe.MON: "MON"}.get(role, role)
-        kw.setdefault("errvec", self.role_errvec.get(rname, self.errvec) + base)
-        kw.setdefault("entry", base)
-        image = kw.pop("image", None) or ([0] * base + self.rows)
-        return pe.Engine(image, role, nets or self.lanes, per,
-                         opendrain=self.opendrain, lsb_first=self.lsb_first, **kw)
 
     def hex(self):
         return "\n".join(f"{i:02x}: {w:012x}  ; {s}" for i, (w, s) in

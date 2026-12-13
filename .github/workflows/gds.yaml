@@ -39,9 +39,6 @@ jobs:
 
   viewer:
     needs: gds
-    # GitHub Pages is not available for this private repo, so the viewer deploy
-    # would fail the whole workflow. It runs again once the repo is public.
-    if: ${{ !github.event.repository.private }}
     runs-on: ubuntu-26.04
     permissions:
       pages: write # to deploy to Pages

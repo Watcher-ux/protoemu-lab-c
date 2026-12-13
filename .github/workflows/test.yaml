@@ -23,16 +23,8 @@ jobs:
         shell: bash
         run: pip install -r test/requirements.txt
 
-      - name: Model tests (pytest)
-        run: |
-          pip install hypothesis
-          python -m pytest -q -p no:cacheprovider tests
-
       - name: Pure-Verilog self-check (UART, SPI, I2C round trips)
         run: cd test && make selfcheck
-
-      - name: RTL vs model, cycle for cycle
-        run: TRIALS=30 python test/engine/run.py
 
       - name: Run tests
         run: |

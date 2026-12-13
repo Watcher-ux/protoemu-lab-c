@@ -1,25 +1,42 @@
-// Pure-Verilog self-checking testbench: UART, SPI and I2C round trips on the
-// real cluster RTL, three engines (A, B, MON) on one wired bus with pull-ups.
-// lab-c adds the readback checks: two-controller arbitration and clock stretching.
-// The programs come from the assembler as test/programs/*.mem (run
-// asm/gen_mem.py after editing a program). Every check prints FAIL and stops
-// with $fatal on the first mismatch; the run ends with "SELFCHECK PASS".
-// Run: cd test && make selfcheck
+// Pure-Verilog self-checking testbench for the protoemu cluster RTL.
+// Three engines on one wired bus with pull-ups; the testbench can also pull
+// lanes low itself (ext_pull) to act as an independent reference device.
+// Programs come from the assembler as programs/*.mem (asm/gen_mem.py).
+// Any failed check prints FAIL and stops with $fatal (non-zero exit); a clean
+// run ends with "SELFCHECK PASS".   Run: cd test && make selfcheck
+//
+// Checks (plan.mmd step B7 "round-trip tests", B8 groundwork, checklist 1, 5, 8):
+//   round trips   UART / SPI full duplex / I2C with A, B and MON, fixed and random data and periods
+//   reference     an independent UART talker in this file, with +-2.5% bit-length error
+//   broken waves  bad stop bit (flagged at the stop row, then recovers), start glitch,
+//                 SPI clock stopped (watchdog), SPI CS released mid-byte, I2C with no target
+//   roles         a MON engine never drives a pin; no push-pull contention ever
+//   detector      one shared image, three MON engines at three baud guesses: only the right one scores
+//   lemma         every single-row lane-op/owner combination: owner drives, others check, no errors
+//                 at P >= 4; fails at P = 3 (the documented minimum)
+//   lab-b         N14: obs=track keeps a listener locked on a long stream at +-4% clock mismatch,
+//                 fixed timing does not
+//   lab-c         readback: arbitration, clock stretching, readback lemma
 `default_nettype none
 `timescale 1ns / 1ps
 
 module tb_selfcheck;
 `include "programs/programs.vh"
-    localparam NL   = (ROW_BITS == 48) ? 6 : 4;   // lab-c rows carry 6 lanes
+    localparam NL   = NLANES;
     localparam NENG = 3;
+`ifdef LAB_C
+    localparam FL = 2;               // private memory per engine
+`else
+    localparam FL = NENG + 1;        // shared memory, fixed turns
+`endif
 
     reg clk = 0, rst_n = 0, run = 0;
     always #5 clk = ~clk;
 
-    // configuration (same for all engines except role and error vector)
     reg [1:0]  role [0:NENG-1];
     reg [7:0]  ev   [0:NENG-1];
-    reg [15:0] p0;
+    reg [15:0] p0e  [0:NENG-1];
+    reg [15:0] wdt;
     reg [NL-1:0] od;
     reg        lsb;
     reg        mem_we;
@@ -35,34 +52,34 @@ module tb_selfcheck;
     wire [NENG*16-1:0] err_tick;
     wire [NENG*3-1:0]  err_lane;
 
-    // wired bus: a driven 0 wins, otherwise the pull-up
-    reg [NL-1:0] pull;
-    reg [NL-1:0] ext_pull = 0;       // an outside device holding lanes low
+    // ---------------- wired bus ----------------
+    reg [NL-1:0] ext_pull = 0;       // the testbench as an outside device (open drain)
+    reg [NL-1:0] pull, hi_drv;
     integer k;
     always @* begin
-        pull = ext_pull;
-        for (k = 0; k < NENG; k = k + 1)
-            pull = pull | (lane_oe[k*NL +: NL] & ~lane_val[k*NL +: NL]);
+        pull = ext_pull; hi_drv = 0;
+        for (k = 0; k < NENG; k = k + 1) begin
+            pull   = pull   | (lane_oe[k*NL +: NL] & ~lane_val[k*NL +: NL]);
+            hi_drv = hi_drv | (lane_oe[k*NL +: NL] &  lane_val[k*NL +: NL]);
+        end
     end
     wire [NL-1:0] bus = ~pull;
 
-    // push-pull 0 against push-pull 1 is a wiring bug in a program: flag it
-    reg [NL-1:0] hi_drv;
-    always @* begin
-        hi_drv = 0;
-        for (k = 0; k < NENG; k = k + 1)
-            hi_drv = hi_drv | (lane_oe[k*NL +: NL] & lane_val[k*NL +: NL]);
-    end
+    // ---------------- always-on checks ----------------
+    integer contention = 0;
+    always @(posedge clk) if (run && |(hi_drv & pull)) contention = contention + 1;
+    integer kk;
     always @(posedge clk)
-        if (run && |(hi_drv & pull)) begin
-            $display("FAIL: bus contention on lanes %b at %0t", hi_drv & pull, $time);
-            $fatal(1);
-        end
+        for (kk = 0; kk < NENG; kk = kk + 1)
+            if (run && role[kk] == 2'd2 && lane_oe[kk*NL +: NL] != 0) begin
+                $display("FAIL: MON engine %0d drove lanes %b at %0t", kk, lane_oe[kk*NL +: NL], $time);
+                $fatal(1);
+            end
 
     protoemu_cluster #(.NENG(NENG), .DEPTH(256), .AW(8), .FIFO_AW(4)) cl (
         .clk(clk), .rst_n(rst_n), .mem_we({`MEMWE_W{mem_we}}), .mem_waddr(mem_waddr), .mem_wdata(mem_wdata),
-        .run({NENG{run}}), .role({role[2], role[1], role[0]}), .p0({NENG{p0}}),
-        .p1({NENG{16'd1}}), .p2({NENG{16'd1}}), .wdt({NENG{16'd4000}}), .od({NENG{od}}),
+        .run({NENG{run}}), .role({role[2], role[1], role[0]}), .p0({p0e[2], p0e[1], p0e[0]}),
+        .p1({NENG{16'd1}}), .p2({NENG{16'd1}}), .wdt({NENG{wdt}}), .od({NENG{od}}),
         .lsb_first({NENG{lsb}}), .errvec({ev[2], ev[1], ev[0]}), .entry({NENG{8'd0}}),
         .lane_in({NENG{bus}}), .lane_val(lane_val), .lane_oe(lane_oe),
         .tx_wr(tx_wr), .tx_data(tx_data), .tx_full(tx_full), .rx_rd(rx_rd), .rx_data(rx_data),
@@ -70,21 +87,23 @@ module tb_selfcheck;
         .err_pc(err_pc), .err_latched(err_latched), .halted(halted), .err_code(err_code),
         .err_tick(err_tick), .err_lane(err_lane));
 
+    // ---------------- helpers ----------------
     reg [ROW_BITS-1:0] img [0:255];
-    integer i, failures = 0;
+    integer i, j, n, seed = 20261213;
 
-    task load_and_reset(input [8*32-1:0] file, input integer rows, input [NL-1:0] od_i, input lsb_i,
-                        input [7:0] ea, input [7:0] eb, input [7:0] em, input [15:0] p);
+    function [7:0] errc(input integer e); errc = err_count[e*8 +: 8]; endfunction
+    function [7:0] frames(input integer e); frames = valid_count[e*8 +: 8]; endfunction
+
+    task fail(input [8*80-1:0] msg);
+        begin $display("FAIL: %0s", msg); $fatal(1); end
+    endtask
+
+    task write_image(input integer rows);
         begin
-            for (i = 0; i < 256; i = i + 1) img[i] = 0;
-            $readmemh(file, img, 0, rows - 1);
-            run = 0; rst_n = 0; tx_wr = 0; rx_rd = 0; tx_data = 0;
-            role[0] = 2'd0; role[1] = 2'd1; role[2] = 2'd2;
-            ev[0] = ea; ev[1] = eb; ev[2] = em;
-            p0 = p; od = od_i; lsb = lsb_i;
+            run = 0; rst_n = 0; tx_wr = 0; rx_rd = 0; tx_data = 0; ext_pull = 0; contention = 0;
             @(negedge clk);
             mem_we = 1;
-            for (i = 0; i < 256; i = i + 1) begin
+            for (i = 0; i < rows; i = i + 1) begin
                 mem_waddr = i; mem_wdata = img[i];
                 @(negedge clk);
             end
@@ -94,150 +113,391 @@ module tb_selfcheck;
         end
     endtask
 
-    task push(input integer e, input [7:0] b);
+    task load(input [8*32-1:0] file, input integer rows, input [NL-1:0] od_i, input lsb_i,
+              input [7:0] ea, input [7:0] eb, input [7:0] em, input [15:0] p);
         begin
-            tx_wr = 0; tx_wr[e] = 1; tx_data = b;
-            @(negedge clk);
-            tx_wr = 0;
+            for (i = 0; i < 256; i = i + 1) img[i] = 0;
+            $readmemh(file, img, 0, rows - 1);
+            role[0] = 2'd0; role[1] = 2'd1; role[2] = 2'd2;
+            ev[0] = ea; ev[1] = eb; ev[2] = em;
+            p0e[0] = p; p0e[1] = p; p0e[2] = p; wdt = 16'd4000; od = od_i; lsb = lsb_i;
+            write_image(256);
         end
     endtask
 
-    task expect_rx(input integer e, input [8*16-1:0] what, input integer n, input [8*8-1:0] exp);
-        integer j;
+    task push(input integer e, input [7:0] b);
+        begin tx_wr = 0; tx_wr[e] = 1; tx_data = b; @(negedge clk); tx_wr = 0; end
+    endtask
+
+    reg [7:0] exp_q [0:63];          // expected bytes for expect_rx
+    task expect_rx(input integer e, input [8*24-1:0] what, input integer cnt);
         reg [7:0] got;
         begin
-            for (j = 0; j < n; j = j + 1) begin
+            for (j = 0; j < cnt; j = j + 1) begin
                 if (rx_empty[e]) begin
-                    $display("FAIL %0s: engine %0d RX empty after %0d of %0d bytes", what, e, j, n);
-                    $fatal(1);
+                    $display("FAIL %0s: engine %0d RX empty after %0d of %0d bytes", what, e, j, cnt); $fatal(1);
                 end
                 got = rx_data[e*8 +: 8];
-                if (got !== exp[(n-1-j)*8 +: 8]) begin
-                    $display("FAIL %0s: engine %0d byte %0d = %02h, expected %02h", what, e, j, got,
-                             exp[(n-1-j)*8 +: 8]);
+                if (got !== exp_q[j]) begin
+                    $display("FAIL %0s: engine %0d byte %0d = %02h, expected %02h", what, e, j, got, exp_q[j]);
                     $fatal(1);
                 end
-                rx_rd = 0; rx_rd[e] = 1;
-                @(negedge clk);
-                rx_rd = 0;
+                rx_rd = 0; rx_rd[e] = 1; @(negedge clk); rx_rd = 0;
             end
-            if (!rx_empty[e]) begin
-                $display("FAIL %0s: engine %0d has extra RX bytes", what, e);
-                $fatal(1);
-            end
+            if (!rx_empty[e]) begin $display("FAIL %0s: engine %0d has extra RX bytes", what, e); $fatal(1); end
         end
     endtask
 
-    task expect_clean(input [8*16-1:0] what, input [7:0] frames_b);
+    task drain(input integer e);
+        begin
+            while (!rx_empty[e]) begin rx_rd = 0; rx_rd[e] = 1; @(negedge clk); rx_rd = 0; end
+        end
+    endtask
+
+    task expect_clean(input [8*24-1:0] what, input [7:0] frames_b);
         integer e;
         begin
             for (e = 0; e < NENG; e = e + 1)
-                if (err_count[e*8 +: 8] != 0) begin
+                if (errc(e) != 0) begin
                     $display("FAIL %0s: engine %0d err_count %0d (code %0d pc %0d lane %0d)", what, e,
-                             err_count[e*8 +: 8], err_code[e*2 +: 2], err_pc[e*8 +: 8], err_lane[e*3 +: 3]);
+                             errc(e), err_code[e*2 +: 2], err_pc[e*8 +: 8], err_lane[e*3 +: 3]);
                     $fatal(1);
                 end
-            if (valid_count[8 +: 8] != frames_b) begin
-                $display("FAIL %0s: listener counted %0d frames, expected %0d", what,
-                         valid_count[8 +: 8], frames_b);
+            if (frames(1) != frames_b) begin
+                $display("FAIL %0s: listener counted %0d frames, expected %0d", what, frames(1), frames_b);
+                $fatal(1);
+            end
+            if (contention != 0) begin $display("FAIL %0s: bus contention", what); $fatal(1); end
+        end
+    endtask
+
+    task expect_err(input integer e, input [8*24-1:0] what, input [1:0] code, input [7:0] epc, input [2:0] lane);
+        begin
+            if (!err_latched[e] || err_code[e*2 +: 2] != code || err_pc[e*8 +: 8] != epc ||
+                err_lane[e*3 +: 3] != lane) begin
+                $display("FAIL %0s: engine %0d latched=%0d code %0d pc %0d lane %0d, expected code %0d pc %0d lane %0d",
+                         what, e, err_latched[e], err_code[e*2 +: 2], err_pc[e*8 +: 8], err_lane[e*3 +: 3],
+                         code, epc, lane);
                 $fatal(1);
             end
         end
     endtask
+
+    // independent reference UART talker on lane 0 (8N1, LSB first); bitlen in cycles
+    task ref_uart(input [7:0] b, input integer bitlen, input stop_bit);
+        integer t;
+        begin
+            ext_pull[0] = 1; repeat (bitlen) @(negedge clk);                  // start
+            for (t = 0; t < 8; t = t + 1) begin
+                ext_pull[0] = ~b[t]; repeat (bitlen) @(negedge clk);
+            end
+            ext_pull[0] = ~stop_bit; repeat (bitlen) @(negedge clk);          // stop
+            ext_pull[0] = 0; repeat (bitlen) @(negedge clk);                   // idle gap
+        end
+    endtask
+
+    // ---------------- lemma: every single-row combination ----------------
+    function [ROW_BITS-1:0] lane_field(input [7:0] ops, input [3:0] own);
+        integer q;
+        begin
+            lane_field = 0;
+            for (q = 0; q < 4; q = q + 1)
+                lane_field[3*q +: 3] = {own[q], ops[2*q +: 2]};
+        end
+    endfunction
+
+    task lemma(input [15:0] P, input rb, output integer fails);
+        integer c, o, q;
+        reg [7:0] ops, pre_ops;
+        reg has_dat;
+        begin
+            fails = 0;
+            role[0] = 2'd0; role[1] = 2'd1; role[2] = 2'd2;
+            ev[0] = 0; ev[1] = 0; ev[2] = 0; wdt = 0; lsb = 0;
+            od = 0; od[1] = 1; od[3] = 1;
+            p0e[0] = P; p0e[1] = P; p0e[2] = P;
+            for (c = 0; c < 256; c = c + 1) begin
+                for (o = 0; o < 16; o = o + 1) begin
+                    ops = c; pre_ops = 0; has_dat = 0;
+                    for (q = 0; q < 4; q = q + 1) begin
+                        if (ops[2*q +: 2] == 2'd1) pre_ops[2*q +: 2] = 2'd2;      // C0 <- start from 1
+                        if (ops[2*q +: 2] == 2'd2) pre_ops[2*q +: 2] = 2'd1;      // C1 <- start from 0
+                        if (ops[2*q +: 2] == 2'd3) has_dat = 1;
+                    end
+                    img[0] = lane_field(pre_ops, o) | (1 << F_OMODE);            // tsel P0, obs=full
+                    img[1] = lane_field(ops, o) | (1 << F_OMODE) | (has_dat << F_SHIFT);
+`ifdef LAB_C
+                    img[1] = img[1] | (rb << F_RB);
+`endif
+                    img[2] = 8 << F_CTL;                                          // halt
+                    write_image(3);
+                    run = 1;
+                    repeat (3 * (P + FL) + 12) @(negedge clk);
+                    if (err_count != 0 || contention != 0 || halted != {NENG{1'b1}}) fails = fails + 1;
+                end
+            end
+        end
+    endtask
+
+    integer fails_a, fails_b, nb, P, bl;
+    reg [7:0] b;
 
     initial begin
         if ($test$plusargs("dump")) begin $dumpfile("tb_selfcheck.fst"); $dumpvars(0, tb_selfcheck); end
 
-        // ---- UART 8N1: A sends, B receives, MON checks ----
-        load_and_reset("programs/uart.mem", UART_ROWS, UART_OD, UART_LSB, UART_EV_A, UART_EV_B, UART_EV_M, 16'd9);
+        // ---- UART 8N1, fixed data ----
+        load("programs/uart.mem", UART_ROWS, UART_OD, UART_LSB, UART_EV_A, UART_EV_B, UART_EV_M, 16'd9);
         run = 1;
         push(0, 8'h55); push(0, 8'hA3); push(0, 8'h00);
         repeat (1500) @(negedge clk);
         expect_clean("uart", 8'd3);
-        expect_rx(1, "uart B", 3, {8'h55, 8'hA3, 8'h00, 40'd0} >> 40);
-        expect_rx(2, "uart MON", 3, {8'h55, 8'hA3, 8'h00, 40'd0} >> 40);
+        exp_q[0] = 8'h55; exp_q[1] = 8'hA3; exp_q[2] = 8'h00;
+        expect_rx(1, "uart B", 3); expect_rx(2, "uart MON", 3);
         $display("ok  uart: B and MON received 55 a3 00, no errors");
 
-        // ---- SPI mode 0 full duplex: both directions at once, MON sniffs both ----
-        load_and_reset("programs/spi_mode0.mem", SPI_MODE0_ROWS, SPI_MODE0_OD, SPI_MODE0_LSB, SPI_MODE0_EV_A,
-                       SPI_MODE0_EV_B, SPI_MODE0_EV_M, 16'd9);
-        push(1, 8'h11); push(1, 8'hEE);
-        push(0, 8'h5A); push(0, 8'hC3);
+        // ---- UART, random data and periods ----
+        for (n = 0; n < 4; n = n + 1) begin
+            P = 7 + ({$random(seed)} % 24);
+            load("programs/uart.mem", UART_ROWS, UART_OD, UART_LSB, UART_EV_A, UART_EV_B, UART_EV_M, P);
+            run = 1;
+            for (j = 0; j < 5; j = j + 1) begin exp_q[j] = $random(seed); push(0, exp_q[j]); end
+            repeat (5 * 12 * (P + FL) + 200) @(negedge clk);
+            expect_clean("uart random", 8'd5);
+            expect_rx(1, "uart random B", 5); expect_rx(2, "uart random MON", 5);
+        end
+        $display("ok  uart: 4 random periods x 5 random bytes");
+
+        // ---- UART from an independent reference talker, +-2.5% bit length ----
+        for (n = 0; n < 2; n = n + 1) begin
+            load("programs/uart.mem", UART_ROWS, UART_OD, UART_LSB, UART_EV_A, UART_EV_B, UART_EV_M, 40 - FL);   // bit = P0 + FL = 40
+            role[0] = 2'd2;                                  // no engine talks: the testbench does
+            run = 1;
+            repeat (60) @(negedge clk);                      // line idle before the first frame
+            bl = (n == 0) ? 41 : 39;                         // nominal 40 = P0 + FL
+            for (j = 0; j < 4; j = j + 1) begin exp_q[j] = $random(seed); ref_uart(exp_q[j], bl, 1); end
+            repeat (100) @(negedge clk);
+            expect_clean("uart ref", 8'd4);
+            expect_rx(1, "uart ref B", 4);
+        end
+        $display("ok  uart: reference talker at +2.5%% and -2.5%% received");
+
+        // ---- broken: bad stop bit, flagged at the stop row, then recovers ----
+        load("programs/uart.mem", UART_ROWS, UART_OD, UART_LSB, UART_EV_A, UART_EV_B, UART_EV_M, 40 - FL);   // bit = P0 + FL = 40
+        role[0] = 2'd2;
+        run = 1;
+        repeat (60) @(negedge clk);
+        ref_uart(8'h41, 40, 0);                              // stop bit low
+        repeat (120) @(negedge clk);
+        ref_uart(8'h42, 40, 1); ref_uart(8'h43, 40, 1);
+        repeat (100) @(negedge clk);
+        expect_err(1, "bad stop B", 2'd1, 8'd3, 3'd0);
+        expect_err(2, "bad stop MON", 2'd1, 8'd3, 3'd0);
+        if (errc(1) != 1 || frames(1) != 2) fail("bad stop: expected exactly 1 error and 2 good frames");
+        exp_q[0] = 8'h42; exp_q[1] = 8'h43;
+        expect_rx(1, "bad stop B", 2); expect_rx(2, "bad stop MON", 2);
+        $display("ok  uart: bad stop bit flagged at the stop row (pc 3, lane 0), then 42 43 received");
+
+        // ---- broken: start glitch rejected at the start row ----
+        load("programs/uart.mem", UART_ROWS, UART_OD, UART_LSB, UART_EV_A, UART_EV_B, UART_EV_M, 40 - FL);   // bit = P0 + FL = 40
+        role[0] = 2'd2;
+        run = 1;
+        repeat (30) @(negedge clk);
+        ext_pull[0] = 1; repeat (10) @(negedge clk); ext_pull[0] = 0;
+        repeat (120) @(negedge clk);
+        ref_uart(8'h99, 40, 1);
+        repeat (100) @(negedge clk);
+        expect_err(1, "glitch", 2'd1, 8'd1, 3'd0);
+        exp_q[0] = 8'h99; expect_rx(1, "glitch B", 1);
+        $display("ok  uart: start glitch flagged at the start row, then 99 received");
+
+        // ---- SPI mode 0 full duplex, fixed and random ----
+        load("programs/spi_mode0.mem", SPI_MODE0_ROWS, SPI_MODE0_OD, SPI_MODE0_LSB, SPI_MODE0_EV_A,
+             SPI_MODE0_EV_B, SPI_MODE0_EV_M, 16'd9);
+        push(1, 8'h11); push(1, 8'hEE); push(0, 8'h5A); push(0, 8'hC3);
         run = 1;
         repeat (1500) @(negedge clk);
         expect_clean("spi", 8'd2);
-        expect_rx(1, "spi B", 2, {8'h5A, 8'hC3, 48'd0} >> 48);
-        expect_rx(0, "spi A", 2, {8'h11, 8'hEE, 48'd0} >> 48);
-        expect_rx(2, "spi MON", 4, {8'h5A, 8'h11, 8'hC3, 8'hEE, 32'd0} >> 32);
-        $display("ok  spi: 5a c3 one way, 11 ee the other, MON saw both");
+        exp_q[0] = 8'h5A; exp_q[1] = 8'hC3; expect_rx(1, "spi B", 2);
+        exp_q[0] = 8'h11; exp_q[1] = 8'hEE; expect_rx(0, "spi A", 2);
+        exp_q[0] = 8'h5A; exp_q[1] = 8'h11; exp_q[2] = 8'hC3; exp_q[3] = 8'hEE; expect_rx(2, "spi MON", 4);
+        for (n = 0; n < 3; n = n + 1) begin
+            P = 9 + ({$random(seed)} % 12);
+            load("programs/spi_mode0.mem", SPI_MODE0_ROWS, SPI_MODE0_OD, SPI_MODE0_LSB, SPI_MODE0_EV_A,
+                 SPI_MODE0_EV_B, SPI_MODE0_EV_M, P);
+            for (j = 0; j < 3; j = j + 1) begin
+                exp_q[j] = $random(seed); exp_q[8 + j] = $random(seed);
+                push(0, exp_q[j]); push(1, exp_q[8 + j]);
+            end
+            run = 1;
+            repeat (3 * 22 * (P + FL) + 300) @(negedge clk);
+            expect_clean("spi random", 8'd3);
+            expect_rx(1, "spi random B", 3);
+            for (j = 0; j < 3; j = j + 1) exp_q[j] = exp_q[8 + j];
+            expect_rx(0, "spi random A", 3);
+        end
+        $display("ok  spi: full duplex, fixed and 3 random periods x 3 random byte pairs, MON saw both");
 
-        // ---- I2C write with ACK: open-drain SCL/SDA, B acks, MON checks framing ----
-        load_and_reset("programs/i2c_write.mem", I2C_WRITE_ROWS, I2C_WRITE_OD, I2C_WRITE_LSB, I2C_WRITE_EV_A,
-                       I2C_WRITE_EV_B, I2C_WRITE_EV_M, 16'd9);
+        // ---- broken: SPI clock stops mid-byte -> watchdog; CS released mid-byte -> mismatch ----
+        load("programs/spi_mode0.mem", SPI_MODE0_ROWS, SPI_MODE0_OD, SPI_MODE0_LSB, SPI_MODE0_EV_A,
+             SPI_MODE0_EV_B, SPI_MODE0_EV_M, 16'd9);
+        role[0] = 2'd2; wdt = 16'd200;                       // the testbench is the controller
+        push(1, 8'h77);
+        run = 1;
+        ext_pull[1] = 1; repeat (40) @(negedge clk);         // SCK idles low
+        ext_pull[0] = 1; repeat (400) @(negedge clk);        // CS low, then no clock at all
+        expect_err(1, "sck stall", 2'd2, 8'd4, 3'd1);
+        load("programs/spi_mode0.mem", SPI_MODE0_ROWS, SPI_MODE0_OD, SPI_MODE0_LSB, SPI_MODE0_EV_A,
+             SPI_MODE0_EV_B, SPI_MODE0_EV_M, 16'd9);
+        role[0] = 2'd2;
+        push(1, 8'h77);
+        run = 1;
+        ext_pull[1] = 1; repeat (40) @(negedge clk);
+        ext_pull[0] = 1; repeat (30) @(negedge clk);
+        for (j = 0; j < 3; j = j + 1) begin                  // three SCK pulses
+            ext_pull[1] = 0; repeat (15) @(negedge clk); ext_pull[1] = 1; repeat (15) @(negedge clk);
+        end
+        ext_pull[0] = 0;                                     // CS released mid-byte, clock keeps going
+        for (j = 0; j < 2; j = j + 1) begin
+            ext_pull[1] = 0; repeat (15) @(negedge clk); ext_pull[1] = 1; repeat (15) @(negedge clk);
+        end
+        repeat (50) @(negedge clk);
+        if (!err_latched[1] || err_code[3:2] != 2'd1 || err_lane[5:3] != 3'd0)
+            fail("spi cs released mid-byte not flagged on lane 0");
+        if (!rx_empty[1]) fail("spi cs released mid-byte: a byte was stored anyway");
+        $display("ok  spi: stopped clock timed out at the rise row; CS released mid-byte flagged");
+
+        // ---- I2C write with ACK, fixed and random ----
+        load("programs/i2c_write.mem", I2C_WRITE_ROWS, I2C_WRITE_OD, I2C_WRITE_LSB, I2C_WRITE_EV_A,
+             I2C_WRITE_EV_B, I2C_WRITE_EV_M, 16'd9);
         push(0, 8'hA0); push(0, 8'h3C);
         run = 1;
         repeat (2000) @(negedge clk);
         expect_clean("i2c", 8'd1);
-        expect_rx(1, "i2c B", 2, {8'hA0, 8'h3C, 48'd0} >> 48);
-        expect_rx(2, "i2c MON", 2, {8'hA0, 8'h3C, 48'd0} >> 48);
-        $display("ok  i2c: B and MON received a0 3c with ACKs, no errors");
+        exp_q[0] = 8'hA0; exp_q[1] = 8'h3C; expect_rx(1, "i2c B", 2); expect_rx(2, "i2c MON", 2);
+        for (n = 0; n < 3; n = n + 1) begin
+            P = 9 + ({$random(seed)} % 12);
+            load("programs/i2c_write.mem", I2C_WRITE_ROWS, I2C_WRITE_OD, I2C_WRITE_LSB, I2C_WRITE_EV_A,
+                 I2C_WRITE_EV_B, I2C_WRITE_EV_M, P);
+            exp_q[0] = $random(seed); exp_q[1] = $random(seed);
+            push(0, exp_q[0]); push(0, exp_q[1]);
+            run = 1;
+            repeat (45 * (P + FL) + 400) @(negedge clk);
+            expect_clean("i2c random", 8'd1);
+            expect_rx(1, "i2c random B", 2); expect_rx(2, "i2c random MON", 2);
+        end
+        $display("ok  i2c: write with ACK, fixed and 3 random periods/bytes, MON checked framing");
 
-        // ---- negative check: no target, so every byte is NACKed ----
-        load_and_reset("programs/i2c_write.mem", I2C_WRITE_ROWS, I2C_WRITE_OD, I2C_WRITE_LSB, I2C_WRITE_EV_A,
-                       I2C_WRITE_EV_B, I2C_WRITE_EV_M, 16'd9);
-        role[1] = 2'd2;                       // second engine becomes a passive MON: nobody ACKs
+        // ---- broken: no target, every byte NACKed ----
+        load("programs/i2c_write.mem", I2C_WRITE_ROWS, I2C_WRITE_OD, I2C_WRITE_LSB, I2C_WRITE_EV_A,
+             I2C_WRITE_EV_B, I2C_WRITE_EV_M, 16'd9);
+        role[1] = 2'd2;
         push(0, 8'hA0); push(0, 8'h12);
         run = 1;
         repeat (2000) @(negedge clk);
-        if (err_count[7:0] == 0) begin
-            $display("FAIL i2c-nack: controller did not flag the missing ACK");
-            $fatal(1);
+        if (errc(0) != 2) begin
+            $display("FAIL i2c-nack: controller err_count %0d, expected 2 (one per NACKed byte)", errc(0)); $fatal(1);
         end
-        $display("ok  i2c-nack: controller flagged the missing ACK (err_count %0d, pc %0d)",
-                 err_count[7:0], err_pc[7:0]);
+        $display("ok  i2c: no target -> exactly one error per NACKed byte");
 
-        // ---- readback: two role-A controllers on one open-drain line ----
-        load_and_reset("programs/arb.mem", ARB_ROWS, ARB_OD, ARB_LSB, ARB_EV_A, ARB_EV_B, ARB_EV_M, 16'd8);
-        role[0] = 2'd0; role[1] = 2'd1; role[2] = 2'd0;   // engines 0 and 2 contend, 1 listens
-        push(0, 8'h5A); push(2, 8'h59);                    // 0x59 drives 0 where 0x5A releases
+        // ---- detector: one image, three MON engines at three baud guesses ----
+        load("programs/uart.mem", UART_ROWS, UART_OD, UART_LSB, UART_EV_A, UART_EV_B, UART_EV_M, 16'd9);
+        role[0] = 2'd2; role[1] = 2'd2; role[2] = 2'd2;
+        p0e[0] = 12 - FL; p0e[1] = 24 - FL; p0e[2] = 48 - FL;
+        wdt = 16'd3000;
+        run = 1;
+        repeat (60) @(negedge clk);
+        ref_uart(8'h55, 24, 1); ref_uart(8'h0F, 24, 1); ref_uart(8'hC3, 24, 1);
+        ref_uart(8'h81, 24, 1); ref_uart(8'h3C, 24, 1);
+        repeat (200) @(negedge clk);
+        if (errc(1) != 0 || frames(1) != 5) fail("detector: the right guess did not score 5 clean frames");
+        if ((errc(0) == 0 && frames(0) == 5) || (errc(2) == 0 && frames(2) == 5))
+            fail("detector: a wrong guess also scored clean");
+        $display("ok  detector: only the engine at the right baud scored 5 clean frames (others %0d/%0d errs)",
+                 errc(0), errc(2));
+
+`ifndef LAB_C
+        // ---- N14 (lab-b): long stream, listener clock off by +-4% ----
+        for (n = 0; n < 2; n = n + 1) begin
+            load("programs/stream.mem", STREAM_ROWS, STREAM_OD, STREAM_LSB, STREAM_EV_A, STREAM_EV_B,
+                 STREAM_EV_M, 16'd100);
+            p0e[1] = (n == 0) ? 16'd104 : 16'd96; role[2] = 2'd1;
+            p0e[2] = p0e[1];
+            run = 1;
+            for (j = 0; j < 8; j = j + 1) begin exp_q[j] = $random(seed); push(0, exp_q[j]); end
+            repeat (8 * 9 * (100 + FL) + 400) @(negedge clk);
+            if (errc(1) != 0) fail("n14: tracking listener raised an error");
+            for (j = 0; j < 7; j = j + 1) begin
+                if (rx_empty[1] || rx_data[15:8] !== exp_q[j]) begin
+                    $display("FAIL n14: tracking listener byte %0d wrong at %0s4%%", j, n ? "-" : "+"); $fatal(1);
+                end
+                rx_rd = 3'b110; @(negedge clk); rx_rd = 0;
+            end
+            // same stream, same mismatch, fixed-timing listener: must lose the data
+            load("programs/stream_full.mem", STREAM_FULL_ROWS, STREAM_FULL_OD, STREAM_FULL_LSB,
+                 STREAM_FULL_EV_A, STREAM_FULL_EV_B, STREAM_FULL_EV_M, 16'd100);
+            p0e[1] = (n == 0) ? 16'd104 : 16'd96;
+            run = 1;
+            for (j = 0; j < 8; j = j + 1) push(0, exp_q[j]);
+            repeat (8 * 9 * (100 + FL) + 400) @(negedge clk);
+            nb = 0;
+            for (j = 0; j < 7; j = j + 1) begin
+                if (rx_empty[1] || rx_data[15:8] !== exp_q[j]) nb = nb + 1;
+                rx_rd = 3'b010; @(negedge clk); rx_rd = 0;
+            end
+            if (nb == 0) fail("n14: the fixed-timing listener also decoded the stream (no benefit shown)");
+        end
+        $display("ok  n14: obs=track decodes a 64-bit stream at +4%% and -4%% clock mismatch; fixed timing fails");
+`endif
+
+`ifdef LAB_C
+        // ---- readback (lab-c): two role-A controllers on one open-drain line ----
+        load("programs/arb.mem", ARB_ROWS, ARB_OD, ARB_LSB, ARB_EV_A, ARB_EV_B, ARB_EV_M, 16'd8);
+        role[0] = 2'd0; role[1] = 2'd1; role[2] = 2'd0;
+        push(0, 8'h5A); push(2, 8'h59);
         run = 1;
         repeat (400) @(negedge clk);
-        if (!halted[0] || !halted[2] || valid_count[7:0] != 0 || valid_count[23:16] != 1) begin
-            $display("FAIL arb: halted %b, frames %0d/%0d (expected loser 0, winner 1)",
-                     halted, valid_count[7:0], valid_count[23:16]);
+        if (!halted[0] || !halted[2] || frames(0) != 0 || frames(2) != 1) begin
+            $display("FAIL arb: halted %b, frames %0d/%0d (expected loser 0, winner 1)", halted, frames(0), frames(2));
             $fatal(1);
         end
-        expect_rx(1, "arb B", 1, 8'h59);
-        if (|err_count) begin $display("FAIL arb: errors %h", err_count); $fatal(1); end
+        exp_q[0] = 8'h59; expect_rx(1, "arb B", 1);
+        if (|err_count) fail("arb: unexpected errors");
         $display("ok  arb: the 0x5a controller read back a 0, let go and halted; B got 59");
 
         // ---- readback: clock stretching (SCL is lane 0) ----
-        load_and_reset("programs/i2c_stretch.mem", I2C_STRETCH_ROWS, I2C_STRETCH_OD, I2C_STRETCH_LSB,
-                       I2C_STRETCH_EV_A, I2C_STRETCH_EV_B, I2C_STRETCH_EV_M, 16'd8);
+        load("programs/i2c_stretch.mem", I2C_STRETCH_ROWS, I2C_STRETCH_OD, I2C_STRETCH_LSB,
+             I2C_STRETCH_EV_A, I2C_STRETCH_EV_B, I2C_STRETCH_EV_M, 16'd8);
         run = 1;
         repeat (100) @(negedge clk);
-        ext_pull = 1;                                      // target holds SCL low
+        ext_pull = 1;
         repeat (40) @(negedge clk);
-        i = valid_count[7:0];
+        nb = frames(0);
         repeat (400) @(negedge clk);
-        if (valid_count[7:0] != i) begin
-            $display("FAIL stretch: %0d clocks completed while SCL was held low", valid_count[7:0] - i);
-            $fatal(1);
-        end
+        if (frames(0) != nb) fail("stretch: a clock completed while SCL was held low");
         ext_pull = 0;
         repeat (400) @(negedge clk);
-        if (valid_count[7:0] < i + 10) begin
-            $display("FAIL stretch: clock did not resume (%0d -> %0d)", i, valid_count[7:0]);
-            $fatal(1);
-        end
-        $display("ok  stretch: no clock while SCL held low, %0d clocks after release", valid_count[7:0] - i);
+        if (frames(0) < nb + 10) fail("stretch: clock did not resume");
+        $display("ok  stretch: no clock while SCL held low, %0d clocks after release", frames(0) - nb);
+`endif
+
+        // ---- lemma: exhaustive single-row combinations (4 lanes x 4 ops x 2 owners) ----
+        lemma(16'd4, 1'b0, fails_a);
+        lemma(16'd3, 1'b0, fails_b);
+        if (fails_a != 0) begin $display("FAIL lemma: %0d of 4096 rows failed at P=4", fails_a); $fatal(1); end
+        if (fails_b == 0) fail("lemma: P=3 should fail (documented minimum P >= 4)");
+        $display("ok  lemma: all 4096 single rows clean at P=4; %0d fail at P=3 (minimum period confirmed)", fails_b);
+`ifdef LAB_C
+        lemma(16'd4, 1'b1, fails_a);
+        if (fails_a != 0) begin $display("FAIL readback lemma: %0d rows failed at P=4", fails_a); $fatal(1); end
+        $display("ok  readback lemma: all 4096 rows clean at P=4 with rb set");
+`endif
 
         $display("SELFCHECK PASS");
         $finish;
     end
 
     initial begin
-        #5000000;
+        #2000000000;
         $display("FAIL: timeout");
         $fatal(1);
     end
