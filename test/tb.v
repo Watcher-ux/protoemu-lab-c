@@ -18,13 +18,17 @@ module tb ();
   reg rst_n;
   reg ena;
   reg [7:0] ui_in;
-  reg [7:0] uio_in;
+  reg [7:0] uio_ext_low;   // external devices pulling a uio pad low
+  wire [7:0] uio_in;
   wire [7:0] uo_out;
   wire [7:0] uio_out;
   wire [7:0] uio_oe;
 
-  // Replace tt_um_example with your module name:
-  tt_um_example user_project (
+  // Pads with pull-ups: a pad is low if the design or an external device pulls it low,
+  // or the design drives it low push-pull; otherwise high.
+  assign uio_in = ~((uio_oe & ~uio_out) | uio_ext_low);
+
+  tt_um_watcher_protoemu_c user_project (
       .ui_in  (ui_in),    // Dedicated inputs
       .uo_out (uo_out),   // Dedicated outputs
       .uio_in (uio_in),   // IOs: Input path
