@@ -45,5 +45,16 @@ TOPLEVEL = tb
 # List test modules to run, separated by commas and without the .py suffix:
 COCOTB_TEST_MODULES = test
 
+MEMWE_W ?= 3   # lab-c: one write enable per engine (broadcast in the testbench)
+
+# Pure-Verilog self-check (no cocotb): UART, SPI and I2C round trips with A, B
+# and MON engines; fails on the first mismatch. Run: make selfcheck
+selfcheck:
+	mkdir -p sim_build
+	iverilog -g2012 -DMEMWE_W=$(MEMWE_W) -I. -o sim_build/selfcheck.vvp tb_selfcheck.v \
+	  $(SRC_DIR)/protoemu_engine.v $(SRC_DIR)/protoemu_cluster.v
+	vvp -n sim_build/selfcheck.vvp | tee sim_build/selfcheck.log
+	grep -q "SELFCHECK PASS" sim_build/selfcheck.log
+
 # include cocotb's make rules to take care of the simulator setup
 include $(shell cocotb-config --makefiles)/Makefile.sim

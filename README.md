@@ -85,7 +85,8 @@ can run entirely on-chip and any lane can reach any pin.
 pip install -r test/requirements.txt hypothesis
 python -m pytest -q tests            # model
 python test/engine/run.py            # RTL vs model
-cd test && make                      # top level, through the pins
+cd test && make selfcheck            # pure Verilog: UART, SPI, I2C round trips (self-checking)
+cd test && make                      # top level, through the pins (cocotb)
 sh synth/synth.sh                    # area
 ```
 
