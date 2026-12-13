@@ -1,56 +1,59 @@
 # Tiny Tapeout project information
 project:
-  title:        ""      # Project title
-  author:       ""      # Your name
+  title:        "protoemu lab-c: wide-row protocol engines with readback and a pin map"
+  author:       "Ansh Choubey"
   discord:      ""      # Your discord username, for communication and automatically assigning you a Tapeout role (optional)
-  description:  ""      # One line description of what your project does
+  description:  "Two programmable protocol engines with private programs, 6 lanes, readback and a per-lane pin map"
   language:     "Verilog" # other examples include SystemVerilog, Amaranth, VHDL, etc
-  clock_hz:     0       # Clock frequency in Hz (or 0 if not applicable)
+  clock_hz:     50000000 # Clock frequency in Hz (matches CLOCK_PERIOD 20 ns in src/config.json)
 
   # How many tiles your design occupies? A single tile is about 202x155 uM.
-  tiles: "1x1"          # Valid values: 1x1, 1x2, 2x2, 3x2, 4x2, 6x2, 8x2, 3x4, 4x4, 5x4, 6x4 or 8x4
+  tiles: "8x4"          # Valid values: 1x1, 1x2, 2x2, 3x2, 4x2, 6x2, 8x2, 3x4, 4x4, 5x4, 6x4 or 8x4
 
   # Your top module name must start with "tt_um_". Make it unique by including your github username:
-  top_module:  "tt_um_example"
+  top_module:  "tt_um_watcher_protoemu_c"
 
   # List your project's source files here.
   # Source files must be in ./src and you must list each source file separately, one per line.
   # Don't forget to also update `PROJECT_SOURCES` in test/Makefile.
   source_files:
     - "project.v"
+    - "protoemu_spi.v"
+    - "protoemu_cluster.v"
+    - "protoemu_engine.v"
 
 # The pinout of your project. Leave unused pins blank. DO NOT delete or add any pins.
 # This section is for the datasheet/website. Use descriptive names (e.g., RX, TX, MOSI, SCL, SEG_A, etc.).
 pinout:
   # Inputs
-  ui[0]: ""
-  ui[1]: ""
-  ui[2]: ""
-  ui[3]: ""
-  ui[4]: ""
-  ui[5]: ""
-  ui[6]: ""
-  ui[7]: ""
+  ui[0]: "SCK (host SPI)"
+  ui[1]: "CS_n (host SPI)"
+  ui[2]: "MOSI (host SPI)"
+  ui[3]: "pad 11 (mappable input)"
+  ui[4]: "pad 12 (mappable input)"
+  ui[5]: "pad 13 (mappable input)"
+  ui[6]: "pad 14 (mappable input)"
+  ui[7]: "pad 15 (mappable input)"
 
   # Outputs
-  uo[0]: ""
-  uo[1]: ""
-  uo[2]: ""
-  uo[3]: ""
-  uo[4]: ""
-  uo[5]: ""
-  uo[6]: ""
-  uo[7]: ""
+  uo[0]: "MISO (host SPI)"
+  uo[1]: "pad 17 (mappable output)"
+  uo[2]: "pad 18 (mappable output)"
+  uo[3]: "pad 19 (mappable output)"
+  uo[4]: "pad 20 (mappable output)"
+  uo[5]: "pad 21 (mappable output)"
+  uo[6]: "pad 22 (mappable output)"
+  uo[7]: "pad 23 (mappable output)"
 
   # Bidirectional pins
-  uio[0]: ""
-  uio[1]: ""
-  uio[2]: ""
-  uio[3]: ""
-  uio[4]: ""
-  uio[5]: ""
-  uio[6]: ""
-  uio[7]: ""
+  uio[0]: "pad 0 (mappable lane)"
+  uio[1]: "pad 1 (mappable lane)"
+  uio[2]: "pad 2 (mappable lane)"
+  uio[3]: "pad 3 (mappable lane)"
+  uio[4]: "pad 4 (mappable lane)"
+  uio[5]: "pad 5 (mappable lane)"
+  uio[6]: "pad 6 (mappable lane)"
+  uio[7]: "pad 7 (mappable lane)"
 
 # Do not change!
 yaml_version: 6

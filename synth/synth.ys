@@ -1,0 +1,17 @@
+# Area estimate (not the TT flow): yosys + abc against the IHP SG13G2 typical
+# liberty (CMOS5L uses the same standard-cell family). No placement, no buffering.
+# Run from this folder: sh synth.sh
+read_verilog -sv ../src/protoemu_engine.v ../src/protoemu_cluster.v ../src/protoemu_spi.v ../src/project.v
+synth -flatten -top tt_um_watcher_protoemu_c
+dfflibmap -liberty ihp.lib
+abc -liberty ihp.lib
+opt_clean
+tee -o area_top.txt stat -liberty ihp.lib
+design -reset
+read_verilog -sv ../src/protoemu_engine.v
+chparam -set FIFO_AW 2 -set FL 2 protoemu_engine
+synth -flatten -top protoemu_engine
+dfflibmap -liberty ihp.lib
+abc -liberty ihp.lib
+opt_clean
+tee -o area_engine.txt stat -liberty ihp.lib

@@ -1,0 +1,63 @@
+// lab-c: NENG engines, each with its OWN program memory (DEPTH x 48 bits).
+// No sharing, no turns: every engine reads its memory through a synchronous
+// read register (FL = 2, as a per-engine SRAM macro would behave), so engines
+// run unrelated programs with no effect on each other's timing.
+// Program memories are flip-flops for now, pending the SRAM macro choice.
+`default_nettype none
+
+module protoemu_cluster #(
+    parameter NENG    = 2,
+    parameter DEPTH   = 32,          // rows per engine (power of two, <= 256)
+    parameter AW      = 5,           // log2(DEPTH)
+    parameter FIFO_AW = 2
+) (
+    input  wire                 clk,
+    input  wire                 rst_n,
+    // host write port: mem_we has one bit per engine (several = broadcast)
+    input  wire [NENG-1:0]      mem_we,
+    input  wire [7:0]           mem_waddr,
+    input  wire [47:0]          mem_wdata,
+    input  wire [NENG-1:0]      run,
+    input  wire [NENG*2-1:0]    role,
+    input  wire [NENG*16-1:0]   p0, p1, p2, wdt,
+    input  wire [NENG*6-1:0]    od,
+    input  wire [NENG-1:0]      lsb_first,
+    input  wire [NENG*8-1:0]    errvec, entry,
+    input  wire [NENG*6-1:0]    lane_in,
+    output wire [NENG*6-1:0]    lane_val, lane_oe,
+    input  wire [NENG-1:0]      tx_wr,
+    input  wire [7:0]           tx_data,
+    output wire [NENG-1:0]      tx_full,
+    input  wire [NENG-1:0]      rx_rd,
+    output wire [NENG*8-1:0]    rx_data,
+    output wire [NENG-1:0]      rx_empty,
+    output wire [NENG*8-1:0]    pc, err_count, valid_count, err_pc,
+    output wire [NENG-1:0]      err_latched, halted,
+    output wire [NENG*2-1:0]    err_code,
+    output wire [NENG*16-1:0]   err_tick,
+    output wire [NENG*3-1:0]    err_lane
+);
+    genvar e;
+    generate for (e = 0; e < NENG; e = e + 1) begin : eng
+        reg [47:0] mem [0:DEPTH-1];
+        reg [47:0] dreg;
+        wire [7:0] a;
+        always @(posedge clk) begin
+            if (mem_we[e]) mem[mem_waddr[AW-1:0]] <= mem_wdata;
+            dreg <= mem[a[AW-1:0]];
+        end
+        protoemu_engine #(.FIFO_AW(FIFO_AW), .FL(2)) u (
+            .clk(clk), .rst_n(rst_n), .run(run[e]),
+            .role(role[e*2 +: 2]), .p0(p0[e*16 +: 16]), .p1(p1[e*16 +: 16]), .p2(p2[e*16 +: 16]),
+            .od(od[e*6 +: 6]), .lsb_first(lsb_first[e]), .errvec(errvec[e*8 +: 8]),
+            .entry(entry[e*8 +: 8]), .wdt(wdt[e*16 +: 16]),
+            .mem_addr(a), .mem_dout(dreg),
+            .lane_in(lane_in[e*6 +: 6]), .lane_val(lane_val[e*6 +: 6]), .lane_oe(lane_oe[e*6 +: 6]),
+            .tx_wr(tx_wr[e]), .tx_data(tx_data), .tx_full(tx_full[e]),
+            .rx_rd(rx_rd[e]), .rx_data(rx_data[e*8 +: 8]), .rx_empty(rx_empty[e]),
+            .pc(pc[e*8 +: 8]), .err_count(err_count[e*8 +: 8]), .valid_count(valid_count[e*8 +: 8]),
+            .err_latched(err_latched[e]), .err_code(err_code[e*2 +: 2]), .err_pc(err_pc[e*8 +: 8]),
+            .err_tick(err_tick[e*16 +: 16]), .err_lane(err_lane[e*3 +: 3]), .halted(halted[e]));
+    end endgenerate
+endmodule
+`default_nettype wire

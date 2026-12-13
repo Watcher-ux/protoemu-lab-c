@@ -1,20 +1,30 @@
 <!---
-
-This file is used to generate your project datasheet. Please fill in the information below and delete any unused
-sections.
-
-You can also include images in this folder and reference them in the markdown. Each image must be less than
-512 kb in size, and the combined size of all images must be less than 1 MB.
+This file is used to generate your project datasheet.
 -->
 
 ## How it works
 
-Explain how your project works
+protoemu runs protocol programs made of wide rows. Every lane action in a row
+says which party drives it (A or B). Each engine has a role register: A, B or
+MON. The owner of a lane drives it; everyone else checks it at a defined
+instant, so one program is a talker, a listener or a passive checker without
+changes.
+
+This is lab-c, one of two variants. Rows are 48 bits: 6 lanes, and a readback
+bit that makes the driver check its own lanes too. That one bit turns bus
+fights, multi-controller arbitration and I2C clock stretching into ordinary
+programs. Each engine has its own program memory (32 rows, flip-flops for
+now), and every lane goes through a pin map to any uio pad, input, output or
+one of 8 internal nets (on-chip loopback).
 
 ## How to test
 
-Explain how to use your project
+Talk to the chip over SPI mode 0 on `ui_in[0..2]` (SCK, CS_n, MOSI) and
+`uo_out[0]` (MISO), SCK at most clk/8. Write program rows with command 0x01,
+registers with 0x02, push data with 0x04, read data with 0x05, read status with
+0x03. `test/test.py` runs a UART round trip on an internal net, arbitration
+between two controllers on one pad, and SPI next to a clock-stretched clock.
 
 ## External hardware
 
-List external hardware used in your project (e.g. PMOD, LED display, etc), if any
+Logic analyser on the uio pads. For I2C, pull-ups on the uio pins used.
