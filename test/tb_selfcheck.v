@@ -16,7 +16,10 @@
 //                 at P >= 4; fails at P = 3 (the documented minimum)
 //   lab-b         N14: obs=track keeps a listener locked on a long stream at +-4% clock mismatch,
 //                 fixed timing does not
-//   lab-c         readback: arbitration, clock stretching, readback lemma
+//   lab-c         readback: arbitration, clock stretching, readback lemma (also with every lane inverted)
+//   N15           lane polarity: SPI modes 0-3 from two programs (CPOL = SCK polarity bit), checked
+//                 by an independent sniffer that decodes the pins per the SPI mode definition and by
+//                 an independent reference SPI controller in every mode (plan B6, B7; checklist 1, 5)
 `default_nettype none
 `timescale 1ns / 1ps
 
@@ -38,6 +41,7 @@ module tb_selfcheck;
     reg [15:0] p0e  [0:NENG-1];
     reg [15:0] wdt;
     reg [NL-1:0] od;
+    reg [NL-1:0] inv = 0;            // N15 lane polarity, all engines
     reg        lsb;
     reg        mem_we;
     reg [7:0]  mem_waddr;
@@ -76,10 +80,36 @@ module tb_selfcheck;
                 $fatal(1);
             end
 
+    // ---------------- N15: independent SPI sniffer ----------------
+    // Decodes lanes cs=0 sck=1 mosi=2 miso=3 straight from the bus, by the SPI
+    // mode definition only: CPOL = idle SCK level, CPHA = 0 samples on the
+    // leading edge, 1 on the trailing edge. Knows nothing about the engine.
+    reg [1:0] sn_mode = 0;
+    reg       sn_on = 0, sn_sck_q = 0;
+    reg [7:0] sn_mosi, sn_miso;
+    integer   sn_bits = 0, sn_n = 0, sn_bad = 0;
+    reg [7:0] sn_q [0:63];           // mosi, miso, mosi, miso, ...
+    reg       sn_cs_q = 1;
+    always @(posedge clk) begin
+        if (sn_on) begin
+            if (sn_cs_q && !bus[0] && bus[1] != sn_mode[1]) sn_bad = sn_bad + 1;   // CS fell, SCK not at CPOL
+            if (!sn_cs_q && bus[0] && sn_bits != 0) sn_bad = sn_bad + 1;           // CS rose mid-byte
+            if (bus[0]) sn_bits = 0;
+            else if (bus[1] != sn_sck_q && ((sn_sck_q == sn_mode[1]) ^ sn_mode[0])) begin
+                sn_mosi = {sn_mosi[6:0], bus[2]}; sn_miso = {sn_miso[6:0], bus[3]};
+                sn_bits = sn_bits + 1;
+                if (sn_bits == 8) begin
+                    sn_q[sn_n] = sn_mosi; sn_q[sn_n + 1] = sn_miso; sn_n = sn_n + 2; sn_bits = 0;
+                end
+            end
+        end
+        sn_sck_q <= bus[1]; sn_cs_q <= bus[0];
+    end
+
     protoemu_cluster #(.NENG(NENG), .DEPTH(256), .AW(8), .FIFO_AW(4)) cl (
         .clk(clk), .rst_n(rst_n), .mem_we({`MEMWE_W{mem_we}}), .mem_waddr(mem_waddr), .mem_wdata(mem_wdata),
         .run({NENG{run}}), .role({role[2], role[1], role[0]}), .p0({p0e[2], p0e[1], p0e[0]}),
-        .p1({NENG{16'd1}}), .p2({NENG{16'd1}}), .wdt({NENG{wdt}}), .od({NENG{od}}),
+        .p1({NENG{16'd1}}), .p2({NENG{16'd1}}), .wdt({NENG{wdt}}), .od({NENG{od}}), .inv({NENG{inv}}),
         .lsb_first({NENG{lsb}}), .errvec({ev[2], ev[1], ev[0]}), .entry({NENG{8'd0}}),
         .lane_in({NENG{bus}}), .lane_val(lane_val), .lane_oe(lane_oe),
         .tx_wr(tx_wr), .tx_data(tx_data), .tx_full(tx_full), .rx_rd(rx_rd), .rx_data(rx_data),
@@ -120,7 +150,7 @@ module tb_selfcheck;
             $readmemh(file, img, 0, rows - 1);
             role[0] = 2'd0; role[1] = 2'd1; role[2] = 2'd2;
             ev[0] = ea; ev[1] = eb; ev[2] = em;
-            p0e[0] = p; p0e[1] = p; p0e[2] = p; wdt = 16'd4000; od = od_i; lsb = lsb_i;
+            p0e[0] = p; p0e[1] = p; p0e[2] = p; wdt = 16'd4000; od = od_i; lsb = lsb_i; inv = 0;
             write_image(256);
         end
     endtask
@@ -239,7 +269,36 @@ module tb_selfcheck;
         end
     endtask
 
-    integer fails_a, fails_b, nb, P, bl;
+    // N15: independent reference SPI controller on lanes cs/sck/mosi (open drain
+    // with pull-ups), any mode, MSB first, H cycles per SCK half period; miso
+    // is sampled on the mode's sample edge.
+    task ref_spi(input [1:0] md, input [7:0] mo, input integer H, output [7:0] mi);
+        integer t;
+        begin
+            ext_pull[1] = ~md[1]; ext_pull[2] = 0;             // SCK idles at CPOL
+            repeat (H) @(negedge clk);
+            ext_pull[0] = 1;                                   // CS low
+            if (!md[0]) ext_pull[2] = ~mo[7];
+            repeat (H) @(negedge clk);
+            for (t = 7; t >= 0; t = t - 1) begin
+                ext_pull[1] = md[1];                           // leading edge
+                if (md[0]) ext_pull[2] = ~mo[t]; else mi[t] = bus[3];
+                repeat (H) @(negedge clk);
+                ext_pull[1] = ~md[1];                          // trailing edge
+                if (md[0]) mi[t] = bus[3]; else if (t > 0) ext_pull[2] = ~mo[t - 1];
+                repeat (H) @(negedge clk);
+            end
+            ext_pull[0] = 0; ext_pull[2] = 0;                  // CS high
+            repeat (4 * H) @(negedge clk);
+        end
+    endtask
+
+    task sniff_start(input [1:0] md);
+        begin sn_mode = md; sn_n = 0; sn_bad = 0; sn_bits = 0; sn_on = 1; end
+    endtask
+
+    integer fails_a, fails_b, nb, P, bl, m, sn_wrong;
+    reg [7:0] rb_got;
     reg [7:0] b;
 
     initial begin
@@ -366,6 +425,84 @@ module tb_selfcheck;
         if (!rx_empty[1]) fail("spi cs released mid-byte: a byte was stored anyway");
         $display("ok  spi: stopped clock timed out at the rise row; CS released mid-byte flagged");
 
+        // ---- N15: SPI modes 0-3 from two programs + the SCK polarity bit ----
+        // Engine A talks to engine B, MON watches; the independent sniffer decodes
+        // the pins in the mode under test and must see exactly the bytes sent.
+        for (m = 0; m < 4; m = m + 1) begin
+            P = 9 + ({$random(seed)} % 10);
+            if (m % 2) load("programs/spi_mode1.mem", SPI_MODE1_ROWS, SPI_MODE1_OD, SPI_MODE1_LSB,
+                            SPI_MODE1_EV_A, SPI_MODE1_EV_B, SPI_MODE1_EV_M, P);
+            else       load("programs/spi_mode0.mem", SPI_MODE0_ROWS, SPI_MODE0_OD, SPI_MODE0_LSB,
+                            SPI_MODE0_EV_A, SPI_MODE0_EV_B, SPI_MODE0_EV_M, P);
+            inv = (m >= 2) ? 4'b0010 : 4'b0000;               // CPOL = polarity of the SCK lane
+            for (j = 0; j < 3; j = j + 1) begin
+                exp_q[j] = $random(seed); exp_q[8 + j] = $random(seed);
+                push(0, exp_q[j]); push(1, exp_q[8 + j]);
+            end
+            for (j = 0; j < 3; j = j + 1) begin exp_q[16 + 2*j] = exp_q[j]; exp_q[17 + 2*j] = exp_q[8 + j]; end
+            sniff_start(m);
+            run = 1;
+            repeat (3 * 22 * (P + FL) + 300) @(negedge clk);
+            sn_on = 0;
+            if (bus[1] !== m[1]) begin $display("FAIL spi mode %0d: SCK idles at %b", m, bus[1]); $fatal(1); end
+            expect_clean("spi modes", 8'd3);
+            if (sn_bad != 0 || sn_n != 6) begin
+                $display("FAIL spi mode %0d: sniffer bad=%0d bytes=%0d", m, sn_bad, sn_n); $fatal(1);
+            end
+            for (j = 0; j < 6; j = j + 1)
+                if (sn_q[j] !== exp_q[16 + j]) begin
+                    $display("FAIL spi mode %0d: sniffer byte %0d = %02h, expected %02h", m, j, sn_q[j], exp_q[16 + j]);
+                    $fatal(1);
+                end
+            for (j = 0; j < 6; j = j + 1) exp_q[32 + j] = exp_q[16 + j];
+            expect_rx(1, "spi modes B", 3);
+            for (j = 0; j < 3; j = j + 1) exp_q[j] = exp_q[8 + j];
+            expect_rx(0, "spi modes A", 3);
+            for (j = 0; j < 6; j = j + 1) exp_q[j] = exp_q[32 + j];
+            expect_rx(2, "spi modes MON", 6);
+        end
+        // control: the sniffer is not fooled; mode-1 traffic decoded as mode 0 disagrees
+        load("programs/spi_mode1.mem", SPI_MODE1_ROWS, SPI_MODE1_OD, SPI_MODE1_LSB,
+             SPI_MODE1_EV_A, SPI_MODE1_EV_B, SPI_MODE1_EV_M, 16'd11);
+        push(0, 8'h96); push(1, 8'h3C);
+        sniff_start(2'd0);
+        run = 1;
+        repeat (22 * (11 + FL) + 300) @(negedge clk);
+        sn_on = 0;
+        sn_wrong = (sn_bad != 0) || (sn_n != 2) || (sn_q[0] !== 8'h96) || (sn_q[1] !== 8'h3C);
+        if (!sn_wrong) fail("spi control: mode-1 traffic decoded cleanly as mode 0");
+        $display("ok  spi N15: modes 0-3 from 2 programs + SCK polarity, A/B/MON and the pin sniffer agree");
+
+        // ---- N15: independent reference controller in every mode -> engine B (peripheral), MON x2 ----
+        for (m = 0; m < 4; m = m + 1) begin
+            P = 9 + ({$random(seed)} % 10);
+            if (m % 2) load("programs/spi_mode1.mem", SPI_MODE1_ROWS, SPI_MODE1_OD, SPI_MODE1_LSB,
+                            SPI_MODE1_EV_A, SPI_MODE1_EV_B, SPI_MODE1_EV_M, P);
+            else       load("programs/spi_mode0.mem", SPI_MODE0_ROWS, SPI_MODE0_OD, SPI_MODE0_LSB,
+                            SPI_MODE0_EV_A, SPI_MODE0_EV_B, SPI_MODE0_EV_M, P);
+            inv = (m >= 2) ? 4'b0010 : 4'b0000;
+            role[0] = 2'd2;                                    // the testbench is the controller
+            for (j = 0; j < 2; j = j + 1) begin
+                exp_q[j] = $random(seed); exp_q[8 + j] = $random(seed); push(1, exp_q[8 + j]);
+            end
+            run = 1;
+            repeat (20) @(negedge clk);
+            for (j = 0; j < 2; j = j + 1) begin
+                ref_spi(m, exp_q[j], P + FL + 2, rb_got);
+                if (rb_got !== exp_q[8 + j]) begin
+                    $display("FAIL spi ref mode %0d: controller read %02h, B sent %02h", m, rb_got, exp_q[8 + j]);
+                    $fatal(1);
+                end
+            end
+            expect_clean("spi ref", 8'd2);
+            for (j = 0; j < 2; j = j + 1) begin exp_q[16 + 2*j] = exp_q[j]; exp_q[17 + 2*j] = exp_q[8 + j]; end
+            expect_rx(1, "spi ref B", 2);
+            for (j = 0; j < 4; j = j + 1) exp_q[j] = exp_q[16 + j];
+            expect_rx(0, "spi ref MON0", 4);
+            expect_rx(2, "spi ref MON2", 4);
+        end
+        $display("ok  spi N15: reference controller in modes 0-3 <-> engine B, both MONs decoded both directions");
+
         // ---- I2C write with ACK, fixed and random ----
         load("programs/i2c_write.mem", I2C_WRITE_ROWS, I2C_WRITE_OD, I2C_WRITE_LSB, I2C_WRITE_EV_A,
              I2C_WRITE_EV_B, I2C_WRITE_EV_M, 16'd9);
@@ -490,6 +627,11 @@ module tb_selfcheck;
         lemma(16'd4, 1'b1, fails_a);
         if (fails_a != 0) begin $display("FAIL readback lemma: %0d rows failed at P=4", fails_a); $fatal(1); end
         $display("ok  readback lemma: all 4096 rows clean at P=4 with rb set");
+        inv = {NL{1'b1}};                                     // N15: every push-pull lane inverted
+        lemma(16'd4, 1'b1, fails_a);
+        inv = 0;
+        if (fails_a != 0) begin $display("FAIL polarity lemma: %0d rows failed at P=4 with rb and inv", fails_a); $fatal(1); end
+        $display("ok  polarity lemma: all 4096 rows clean at P=4 with rb set and every push-pull lane inverted");
 `endif
 
         $display("SELFCHECK PASS");

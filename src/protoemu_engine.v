@@ -21,6 +21,8 @@ module protoemu_engine #(
     input  wire [1:0]  role,         // 0 = A, 1 = B, 2 = MON
     input  wire [15:0] p0, p1, p2,   // period registers (>= 1); P3 is fixed at 1
     input  wire [5:0]  od,           // open-drain lanes
+    input  wire [5:0]  inv,          // N15 lane polarity: push-pull lanes are inverted at the pin
+                                     // (both directions, readback included); ignored on open-drain lanes
     input  wire        lsb_first,
     input  wire [7:0]  errvec,
     input  wire [7:0]  entry,
@@ -30,7 +32,7 @@ module protoemu_engine #(
     input  wire [47:0] mem_dout,
     // lanes
     input  wire [5:0]  lane_in,      // physical pin levels after the pin map
-    output reg  [5:0]  lane_val,
+    output wire [5:0]  lane_val,     // physical level (logical value ^ polarity)
     output reg  [5:0]  lane_oe,
     // host FIFO ports
     input  wire        tx_wr,
@@ -59,6 +61,9 @@ module protoemu_engine #(
     reg [15:0] cnt;
     reg [47:0] row;
     reg [5:0]  s1, s2;
+    reg [5:0]  lv;                   // logical lane values (lane_val before polarity)
+    wire [5:0] pol = inv & ~od;      // N15: effective polarity, push-pull lanes only
+    assign lane_val = lv ^ pol;
     reg [7:0]  sr_a, sr_b;
     reg        inbit_a, inbit_b;
     reg [7:0]  c0, c1;
@@ -100,8 +105,10 @@ module protoemu_engine #(
 
     // ---------------- synchronizer view ----------------
     // cur = value the model calls s2 this cycle; prv = last cycle's.
-    wire [5:0] cur = s1;
-    wire [5:0] prv = s2;
+    // N15: the synchronizer holds physical levels (reset to idle-high); the
+    // program sees logical levels, so polarity is applied after it.
+    wire [5:0] cur = s1 ^ pol;
+    wire [5:0] prv = s2 ^ pol;
     wire [7:0] e_r = {2'b00, cur & ~prv};     // sync lanes 6 and 7: never an edge
     wire [7:0] e_f = {2'b00, ~cur & prv};
     wire sync_hit = ((r_sedge == 2'd1 || r_sedge == 2'd3) && e_r[r_slane]) ||
@@ -223,7 +230,7 @@ module protoemu_engine #(
     reg [5:0] drv_val, drv_oe;
     integer d;
     always @* begin
-        drv_val = lane_val; drv_oe = lane_oe;
+        drv_val = lv; drv_oe = lane_oe;
         for (d = 0; d < 6; d = d + 1) begin
             if (op_of(row, d) != NOP) begin
                 if (me(role, own_of(row, d))) begin
@@ -251,14 +258,14 @@ module protoemu_engine #(
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             state <= S_FETCH; cnt <= 0; pc <= 8'd0; row <= 0;  // entry is loaded while run=0 (no async load of a variable)
-            s1 <= 6'h3F; s2 <= 6'h3F; lane_val <= 6'h3F; lane_oe <= 6'h00;
+            s1 <= 6'h3F; s2 <= 6'h3F; lv <= 6'h3F; lane_oe <= 6'h00;
             sr_a <= 0; sr_b <= 0; inbit_a <= 0; inbit_b <= 0; c0 <= 0; c1 <= 0; flag <= 0;
             err_count <= 0; valid_count <= 0; err_latched <= 0; err_code <= 0; err_pc <= 0;
             err_tick <= 0; err_lane <= 3'd7; halted <= 0; tick <= 0;
             tx_n <= 0; rx_n <= 0; tx_rp <= 0; tx_wp <= 0; rx_rp <= 0; rx_wp <= 0;
         end else if (!run) begin
             state <= S_FETCH; cnt <= 0; pc <= entry; row <= 0;
-            s1 <= 6'h3F; s2 <= 6'h3F; lane_val <= 6'h3F; lane_oe <= 6'h00;
+            s1 <= 6'h3F; s2 <= 6'h3F; lv <= 6'h3F; lane_oe <= 6'h00;
             sr_a <= 0; sr_b <= 0; inbit_a <= 0; inbit_b <= 0; c0 <= 0; c1 <= 0; flag <= 0;
             err_count <= 0; valid_count <= 0; err_latched <= 0; err_code <= 0; err_pc <= 0;
             err_tick <= 0; err_lane <= 3'd7; halted <= 0; tick <= 0;
@@ -279,7 +286,7 @@ module protoemu_engine #(
 
             // drives (cycle 0 of EXEC), applied even if this cycle errors
             if (do_drive) begin
-                lane_val <= drv_val;
+                lv <= drv_val;
                 lane_oe  <= drv_oe;
             end
             if (do_sample && cap_a_v) inbit_a <= cap_a;

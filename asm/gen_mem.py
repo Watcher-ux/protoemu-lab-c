@@ -11,7 +11,7 @@ import pasm  # noqa: E402
 
 ROOT = os.path.dirname(HERE)
 OUT = os.path.join(ROOT, "test", "programs")
-PROGRAMS = ["uart", "spi_mode0", "i2c_write", "arb", "i2c_stretch"]
+PROGRAMS = ["uart", "spi_mode0", "spi_mode1", "i2c_write", "arb", "i2c_stretch"]
 
 
 def main():

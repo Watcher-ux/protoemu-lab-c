@@ -21,6 +21,7 @@ module protoemu_cluster #(
     input  wire [NENG*2-1:0]    role,
     input  wire [NENG*16-1:0]   p0, p1, p2, wdt,
     input  wire [NENG*6-1:0]    od,
+    input  wire [NENG*6-1:0]    inv,         // N15 lane polarity (push-pull lanes)
     input  wire [NENG-1:0]      lsb_first,
     input  wire [NENG*8-1:0]    errvec, entry,
     input  wire [NENG*6-1:0]    lane_in,
@@ -49,7 +50,7 @@ module protoemu_cluster #(
         protoemu_engine #(.FIFO_AW(FIFO_AW), .FL(2)) u (
             .clk(clk), .rst_n(rst_n), .run(run[e]),
             .role(role[e*2 +: 2]), .p0(p0[e*16 +: 16]), .p1(p1[e*16 +: 16]), .p2(p2[e*16 +: 16]),
-            .od(od[e*6 +: 6]), .lsb_first(lsb_first[e]), .errvec(errvec[e*8 +: 8]),
+            .od(od[e*6 +: 6]), .inv(inv[e*6 +: 6]), .lsb_first(lsb_first[e]), .errvec(errvec[e*8 +: 8]),
             .entry(entry[e*8 +: 8]), .wdt(wdt[e*16 +: 16]),
             .mem_addr(a), .mem_dout(dreg),
             .lane_in(lane_in[e*6 +: 6]), .lane_val(lane_val[e*6 +: 6]), .lane_oe(lane_oe[e*6 +: 6]),
