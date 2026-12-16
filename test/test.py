@@ -203,3 +203,46 @@ async def test_private_programs_and_clock_stretch(dut):
     got = [mosi[t] for t in range(1, len(trace)) if cs[t] == 0 and sck[t] and not sck[t - 1]]
     assert got[:8] == [(0x96 >> (7 - i)) & 1 for i in range(8)], got
     assert (await h.status(0))["err_count"] == 0
+
+
+@cocotb.test()
+async def test_bridge_uart_to_spi(dut):
+    """N17 bridge: engine 0 receives UART on pad ui_in[3]; bridge bit 0 moves each
+    byte straight into engine 1's TX FIFO; engine 1 sends it as an SPI controller
+    on uio[7:4]. The host only sets things up: no byte passes through it."""
+    h = await setup(dut)
+    uart, spi = load("uart.pasm", 0), load("spi_mode0.pasm", 0)
+    await h.write_rows(0, uart.rows, eng=0)
+    await h.write_rows(0, spi.rows, eng=1)
+    await h.write_regs(0x7C, [1])
+    assert await h.read_regs(0x7C, 1) == [1]
+    h.ui |= 1 << 3                                   # UART line idles high
+    dut.ui_in.value = h.ui
+    trace = []
+
+    async def sample():
+        while True:
+            await RisingEdge(dut.clk)
+            trace.append(int(dut.uio_in.value))
+    cocotb.start_soon(sample())
+    await start_program(h, 1, spi, "A", 6)          # default pads: uio[4..7] = cs, sck, mosi, miso
+    await start_program(h, 0, uart, "B", 30, pads=[11])
+    await ClockCycles(dut.clk, 60)
+    data = [0x3C, 0x00, 0xA5]
+    bit = 30 + 2
+    for b in data:
+        for v in [0] + [(b >> i) & 1 for i in range(8)] + [1, 1]:
+            h.ui = (h.ui & ~(1 << 3)) | (v << 3)
+            dut.ui_in.value = h.ui
+            await ClockCycles(dut.clk, bit)
+    await ClockCycles(dut.clk, 600)
+    st0, st1 = await h.status(0), await h.status(1)
+    assert st0["err_count"] == 0 and st1["err_count"] == 0, (st0, st1)
+    assert st0["valid"] == len(data) and st0["rx_empty"] == 1, st0
+    cs = [(v >> 4) & 1 for v in trace]
+    sck = [(v >> 5) & 1 for v in trace]
+    mosi = [(v >> 6) & 1 for v in trace]
+    bits = [mosi[t] for t in range(1, len(trace)) if cs[t] == 0 and sck[t] and not sck[t - 1]]
+    got = [sum(bits[8 * k + i] << (7 - i) for i in range(8)) for k in range(len(bits) // 8)]
+    assert got == data, got
+    assert await h.pop(1, len(data)) == [0xFF] * len(data)   # nobody drives MISO

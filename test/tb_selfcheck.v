@@ -17,6 +17,10 @@
 //   lab-b         N14: obs=track keeps a listener locked on a long stream at +-4% clock mismatch,
 //                 fixed timing does not
 //   lab-c         readback: arbitration, clock stretching, readback lemma (also with every lane inverted)
+//   N17 (lab-c)   bridge: engine e's RX bytes go straight into engine e+1's TX FIFO, so the chip
+//                 translates protocols with no host in the loop: UART in -> SPI out (checked by a
+//                 MON engine and the pin sniffer, also with a 3x slower output), UART -> UART at
+//                 another speed checked by a third engine (plan C1, strategy #11; checklist 4, 5)
 //   N15           lane polarity: SPI modes 0-3 from two programs (CPOL = SCK polarity bit), checked
 //                 by an independent sniffer that decodes the pins per the SPI mode definition and by
 //                 an independent reference SPI controller in every mode (plan B6, B7; checklist 1, 5)
@@ -42,6 +46,19 @@ module tb_selfcheck;
     reg [15:0] wdt;
     reg [NL-1:0] od;
     reg [NL-1:0] inv = 0;            // N15 lane polarity, all engines
+    // N17 bridge tests: per-engine bit order, entry row and lane shift (engine
+    // lane i sits on bus lane (i + shift) mod NL, standing in for the top's pin map)
+    reg [NENG-1:0]   bridge = 0;
+    reg              per_eng = 0;    // 1 = use lse/ent below instead of lsb / entry 0
+    reg [NENG-1:0]   lse = 0;
+    reg [8*NENG-1:0] ent = 0;
+    reg [3*NENG-1:0] lshp = 0;
+    function [NL-1:0] rotl(input [NL-1:0] v, input [2:0] sh);
+        rotl = (sh == 0) ? v : ((v << sh) | (v >> (NL - sh)));
+    endfunction
+    function [NL-1:0] rotr(input [NL-1:0] v, input [2:0] sh);
+        rotr = (sh == 0) ? v : ((v >> sh) | (v << (NL - sh)));
+    endfunction
     reg        lsb;
     reg        mem_we;
     reg [7:0]  mem_waddr;
@@ -63,11 +80,16 @@ module tb_selfcheck;
     always @* begin
         pull = ext_pull; hi_drv = 0;
         for (k = 0; k < NENG; k = k + 1) begin
-            pull   = pull   | (lane_oe[k*NL +: NL] & ~lane_val[k*NL +: NL]);
-            hi_drv = hi_drv | (lane_oe[k*NL +: NL] &  lane_val[k*NL +: NL]);
+            pull   = pull   | rotl(lane_oe[k*NL +: NL] & ~lane_val[k*NL +: NL], lshp[k*3 +: 3]);
+            hi_drv = hi_drv | rotl(lane_oe[k*NL +: NL] &  lane_val[k*NL +: NL], lshp[k*3 +: 3]);
         end
     end
     wire [NL-1:0] bus = ~pull;
+    wire [NENG*NL-1:0] lin;
+    genvar gl;
+    generate for (gl = 0; gl < NENG; gl = gl + 1) begin : lsh_in
+        assign lin[gl*NL +: NL] = rotr(bus, lshp[gl*3 +: 3]);
+    end endgenerate
 
     // ---------------- always-on checks ----------------
     integer contention = 0;
@@ -85,6 +107,8 @@ module tb_selfcheck;
     // mode definition only: CPOL = idle SCK level, CPHA = 0 samples on the
     // leading edge, 1 on the trailing edge. Knows nothing about the engine.
     reg [1:0] sn_mode = 0;
+    reg [2:0] sn_sh = 0;             // N17: sniff bus lanes shifted by this much
+    wire [NL-1:0] snb = rotr(bus, sn_sh);
     reg       sn_on = 0, sn_sck_q = 0;
     reg [7:0] sn_mosi, sn_miso;
     integer   sn_bits = 0, sn_n = 0, sn_bad = 0;
@@ -92,26 +116,27 @@ module tb_selfcheck;
     reg       sn_cs_q = 1;
     always @(posedge clk) begin
         if (sn_on) begin
-            if (sn_cs_q && !bus[0] && bus[1] != sn_mode[1]) sn_bad = sn_bad + 1;   // CS fell, SCK not at CPOL
-            if (!sn_cs_q && bus[0] && sn_bits != 0) sn_bad = sn_bad + 1;           // CS rose mid-byte
-            if (bus[0]) sn_bits = 0;
-            else if (bus[1] != sn_sck_q && ((sn_sck_q == sn_mode[1]) ^ sn_mode[0])) begin
-                sn_mosi = {sn_mosi[6:0], bus[2]}; sn_miso = {sn_miso[6:0], bus[3]};
+            if (sn_cs_q && !snb[0] && snb[1] != sn_mode[1]) sn_bad = sn_bad + 1;   // CS fell, SCK not at CPOL
+            if (!sn_cs_q && snb[0] && sn_bits != 0) sn_bad = sn_bad + 1;           // CS rose mid-byte
+            if (snb[0]) sn_bits = 0;
+            else if (snb[1] != sn_sck_q && ((sn_sck_q == sn_mode[1]) ^ sn_mode[0])) begin
+                sn_mosi = {sn_mosi[6:0], snb[2]}; sn_miso = {sn_miso[6:0], snb[3]};
                 sn_bits = sn_bits + 1;
                 if (sn_bits == 8) begin
                     sn_q[sn_n] = sn_mosi; sn_q[sn_n + 1] = sn_miso; sn_n = sn_n + 2; sn_bits = 0;
                 end
             end
         end
-        sn_sck_q <= bus[1]; sn_cs_q <= bus[0];
+        sn_sck_q <= snb[1]; sn_cs_q <= snb[0];
     end
 
     protoemu_cluster #(.NENG(NENG), .DEPTH(256), .AW(8), .FIFO_AW(4)) cl (
         .clk(clk), .rst_n(rst_n), .mem_we({`MEMWE_W{mem_we}}), .mem_waddr(mem_waddr), .mem_wdata(mem_wdata),
-        .run({NENG{run}}), .role({role[2], role[1], role[0]}), .p0({p0e[2], p0e[1], p0e[0]}),
+        .bridge(bridge), .run({NENG{run}}), .role({role[2], role[1], role[0]}), .p0({p0e[2], p0e[1], p0e[0]}),
         .p1({NENG{16'd1}}), .p2({NENG{16'd1}}), .wdt({NENG{wdt}}), .od({NENG{od}}), .inv({NENG{inv}}),
-        .lsb_first({NENG{lsb}}), .errvec({ev[2], ev[1], ev[0]}), .entry({NENG{8'd0}}),
-        .lane_in({NENG{bus}}), .lane_val(lane_val), .lane_oe(lane_oe),
+        .lsb_first(per_eng ? lse : {NENG{lsb}}), .errvec({ev[2], ev[1], ev[0]}),
+        .entry(per_eng ? ent : {NENG{8'd0}}),
+        .lane_in(lin), .lane_val(lane_val), .lane_oe(lane_oe),
         .tx_wr(tx_wr), .tx_data(tx_data), .tx_full(tx_full), .rx_rd(rx_rd), .rx_data(rx_data),
         .rx_empty(rx_empty), .pc(pc), .err_count(err_count), .valid_count(valid_count),
         .err_pc(err_pc), .err_latched(err_latched), .halted(halted), .err_code(err_code),
@@ -151,6 +176,7 @@ module tb_selfcheck;
             role[0] = 2'd0; role[1] = 2'd1; role[2] = 2'd2;
             ev[0] = ea; ev[1] = eb; ev[2] = em;
             p0e[0] = p; p0e[1] = p; p0e[2] = p; wdt = 16'd4000; od = od_i; lsb = lsb_i; inv = 0;
+            bridge = 0; per_eng = 0; lshp = 0; sn_sh = 0;
             write_image(256);
         end
     endtask
@@ -295,6 +321,19 @@ module tb_selfcheck;
 
     task sniff_start(input [1:0] md);
         begin sn_mode = md; sn_n = 0; sn_bad = 0; sn_bits = 0; sn_on = 1; end
+    endtask
+
+    // N17: the SPI MON's RX queue is read while the test runs (2 bytes per frame)
+    reg [7:0] mq [0:63];
+    integer mq_n;
+    task mon_drain;
+        begin
+            while (!rx_empty[2]) begin
+                mq[mq_n] = rx_data[23:16]; mq_n = mq_n + 1;
+                rx_rd = 3'b100; @(negedge clk); rx_rd = 0;
+            end
+            drain(1);                // the SPI controller's MISO bytes (FF: nobody drives MISO)
+        end
     endtask
 
     integer fails_a, fails_b, nb, P, bl, m, sn_wrong;
@@ -615,6 +654,76 @@ module tb_selfcheck;
         repeat (400) @(negedge clk);
         if (frames(0) < nb + 10) fail("stretch: clock did not resume");
         $display("ok  stretch: no clock while SCL held low, %0d clocks after release", frames(0) - nb);
+`endif
+
+`ifdef LAB_C
+        // ---- N17 (lab-c): bridge, a protocol translator with no host in the loop ----
+        // One image: UART at row 0, SPI mode 0 at row 8. Engine 0 = UART receiver on bus
+        // lane 0; bridge bit 0 moves each received byte into engine 1's TX FIFO; engine 1 =
+        // SPI controller on bus lanes 1-4; engine 2 = SPI MON on the same lanes. The
+        // independent pin sniffer decodes the SPI side too. (a) matched speeds, (b) SPI ~6x
+        // slower than the UART, 24 bytes back to back (both FIFOs fill): nothing may be lost.
+        for (n = 0; n < 2; n = n + 1) begin
+            load("programs/bridge.mem", BRIDGE_ROWS, 0, 0, 0, 0, 0, 16'd30);
+            per_eng = 1; lse = 3'b001; ent = {BRIDGE_SPI_BASE[7:0], BRIDGE_SPI_BASE[7:0], 8'd0};
+            lshp = {3'd1, 3'd1, 3'd0}; sn_sh = 1;
+            role[0] = 2'd1; role[1] = 2'd0; role[2] = 2'd2;
+            ev[0] = UART_EV_B; ev[1] = BRIDGE_SPI_EV; ev[2] = SPI_MODE0_EV_M + BRIDGE_SPI_BASE;
+            p0e[0] = 30; p0e[1] = (n == 0) ? 16'd6 : 16'd120; p0e[2] = p0e[1];
+            write_image(256);
+            bridge = 3'b001;
+            sniff_start(2'd0);
+            run = 1;
+            repeat (60) @(negedge clk);                      // line idle before the first frame
+            m = (n == 0) ? 6 : 24;              // 24 at 3x slower fills both FIFOs: back-pressure
+            mq_n = 0;
+            for (j = 0; j < m; j = j + 1) begin
+                exp_q[j] = $random(seed); if (j == 1) exp_q[j] = 8'h00;
+                ref_uart(exp_q[j], 30 + FL, 1);
+                mon_drain;
+            end
+            for (j = 0; j < m * (8 * 2 * (p0e[1] + FL) + 6 * (FL + 1) + 2 * (p0e[1] + FL)) + 400; j = j + 200) begin
+                repeat (200) @(negedge clk); mon_drain;
+            end
+            for (j = 0; j < NENG; j = j + 1)
+                if (errc(j) != 0) begin
+                    $display("FAIL n17 bridge %0s: engine %0d err %0d code %0d pc %0d", n ? "slow" : "matched", j, errc(j),
+                             err_code[j*2 +: 2], err_pc[j*8 +: 8]);
+                    $fatal(1);
+                end
+            if (frames(0) != m) fail("n17: UART receiver frame count");
+            if (!rx_empty[0]) fail("n17: bytes left in the UART receiver (bridge did not drain it)");
+            if (sn_n != 2 * m || sn_bad != 0) begin
+                $display("FAIL n17: sniffer saw %0d bytes (bad %0d), expected %0d", sn_n, sn_bad, 2 * m); $fatal(1);
+            end
+            for (j = 0; j < m; j = j + 1)
+                if (sn_q[2*j] !== exp_q[j]) begin
+                    $display("FAIL n17: SPI byte %0d on the pins = %02h, UART sent %02h", j, sn_q[2*j], exp_q[j]); $fatal(1);
+                end
+            // MON sees mosi, miso pairs; nobody drives MISO, so miso reads FF
+            if (mq_n != 2 * m) fail("n17: SPI MON byte count");
+            for (j = 0; j < m; j = j + 1)
+                if (mq[2*j] !== exp_q[j] || mq[2*j + 1] !== 8'hFF) fail("n17: SPI MON byte mismatch");
+            sn_on = 0; drain(1);
+        end
+        $display("ok  n17: UART in -> SPI out through the bridge, matched and 6x slower output (FIFOs fill, nothing lost), 6 and 24 bytes, pins decoded");
+        // (c) UART -> UART at another speed, checked by a third engine: listen(talk(listen(x)))
+        load("programs/uart.mem", UART_ROWS, UART_OD, UART_LSB, UART_EV_A, UART_EV_B, UART_EV_M, 16'd30);
+        role[0] = 2'd1; role[1] = 2'd0; role[2] = 2'd1;
+        ev[0] = UART_EV_B; ev[1] = UART_EV_A; ev[2] = UART_EV_B;
+        p0e[0] = 30; p0e[1] = 51; p0e[2] = 51;
+        lshp = {3'd1, 3'd1, 3'd0};
+        write_image(256);
+        bridge = 3'b001;
+        run = 1;
+        repeat (60) @(negedge clk);
+        for (j = 0; j < 8; j = j + 1) begin exp_q[j] = $random(seed); ref_uart(exp_q[j], 30 + FL, 1); end
+        repeat (8 * 11 * (51 + FL) + 400) @(negedge clk);
+        if (errc(0) != 0 || errc(1) != 0 || errc(2) != 0) fail("n17 baud bridge: error");
+        expect_rx(2, "n17 baud bridge", 8);
+        if (!rx_empty[0]) fail("n17 baud bridge: bytes left in engine 0");
+        $display("ok  n17: UART at 32 cycles/bit -> bridge -> UART at 53 cycles/bit, 8 bytes, checked by a 3rd engine");
+        bridge = 0; per_eng = 0; lshp = 0; sn_sh = 0;
 `endif
 
         // ---- lemma: exhaustive single-row combinations (4 lanes x 4 ops x 2 owners) ----

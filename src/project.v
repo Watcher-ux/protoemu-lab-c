@@ -21,6 +21,8 @@
  *   16-21 lanes 0-5: bits 4:0 pad, bit 7 polarity (N15: inverted at the pin, push-pull only).
  *   0x7E (write): run mask, bit e = run engine e (starts
  *   several engines on the same cycle).
+ *   0x7C (read/write): N17 bridge mask, bit e = move engine e's received bytes
+ *   straight into the next engine's TX FIFO (bit 0: engine 0 -> 1, bit 1: 1 -> 0).
  * Status (read only, 0x80 + 0x20*e): 0 pc, 1 err_count, 2 valid_count,
  *   3 {err_latched, err_code[1:0], err_lane[2:0], halted, rx_empty}, 4 err_pc,
  *   5-6 err_tick, 7 {tx_full, run}.  0xFF reads the ID byte 0xC2.
@@ -68,6 +70,12 @@ module tt_um_watcher_protoemu_c (
         end else if (wr_stb && cmd == 8'h02 && !wr_ptr[7] && wr_ptr[6:5] < NENG)
             cfg[{wr_ptr[5], wr_ptr[4:0]}] <= wr_data;
     end
+
+    // ---------------- N17 bridge mask ----------------
+    reg [NENG-1:0] bridge;
+    always @(posedge clk or negedge rst_n)
+        if (!rst_n) bridge <= 0;
+        else if (wr_stb && cmd == 8'h02 && wr_ptr == 8'h7C) bridge <= wr_data[NENG-1:0];
 
     // ---------------- program rows (private memory per engine) ----------------
     reg [2:0]  bc;
@@ -132,7 +140,7 @@ module tt_um_watcher_protoemu_c (
 
     protoemu_cluster #(.NENG(NENG), .DEPTH(DEPTH), .AW(AW), .FIFO_AW(2)) cl (
         .clk(clk), .rst_n(rst_n), .mem_we(mem_we), .mem_waddr(mem_waddr), .mem_wdata(mem_wdata),
-        .run(run), .role(role), .p0(p0), .p1(p1), .p2(p2), .wdt(wdt), .od(od), .inv(inv),
+        .bridge(bridge), .run(run), .role(role), .p0(p0), .p1(p1), .p2(p2), .wdt(wdt), .od(od), .inv(inv),
         .lsb_first(lsb_first), .errvec(errvec), .entry(entry),
         .lane_in(lane_in), .lane_val(lane_val), .lane_oe(lane_oe),
         .tx_wr(tx_wr), .tx_data(wr_data), .tx_full(tx_full), .rx_rd(rx_rd), .rx_data(rx_data),
@@ -171,6 +179,8 @@ module tt_um_watcher_protoemu_c (
             rd_data = rx_data[addr[0]*8 +: 8];
         else if (ptr == 8'hFF)
             rd_data = 8'hC2;
+        else if (ptr == 8'h7C)
+            rd_data = {{(8-NENG){1'b0}}, bridge};
         else if (!ptr[7] && re)
             rd_data = cfg[{ee, ptr[4:0]}];
         else if (ptr[7] && re)

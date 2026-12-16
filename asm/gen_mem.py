@@ -32,6 +32,16 @@ def main():
         vh += [f"localparam {up}_ROWS = {len(p.rows)};", f"localparam {up}_OD = {od};",
                f"localparam {up}_LSB = {int(p.lsb_first)};",
                f"localparam {up}_EV_A = {ev['A']}, {up}_EV_B = {ev['B']}, {up}_EV_M = {ev['MON']};"]
+    # N17 bridge image: UART at row 0 and SPI mode 0 at row BRIDGE_SPI_BASE, so one
+    # image serves a UART engine and an SPI engine (each starts at its own entry row)
+    base = 8
+    u = pasm.assemble_file(os.path.join(HERE, "programs", "uart.pasm"), 0)
+    sp = pasm.assemble_file(os.path.join(HERE, "programs", "spi_mode0.pasm"), base)
+    img = list(u.rows) + [0] * (base - len(u.rows)) + list(sp.rows)
+    with open(os.path.join(OUT, "bridge.mem"), "w") as f:
+        f.write("".join(f"{w:0{digits}x}\n" for w in img))
+    vh += [f"localparam BRIDGE_ROWS = {len(img)};", f"localparam BRIDGE_SPI_BASE = {base};",
+           f"localparam BRIDGE_SPI_EV = {sp.errvec + base};"]
     with open(os.path.join(OUT, "programs.vh"), "w") as f:
         f.write("\n".join(vh) + "\n")
 

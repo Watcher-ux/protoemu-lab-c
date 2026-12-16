@@ -26,6 +26,8 @@ module protoemu_cluster #(
     input  wire [NENG*8-1:0]    errvec, entry,
     input  wire [NENG*6-1:0]    lane_in,
     output wire [NENG*6-1:0]    lane_val, lane_oe,
+    input  wire [NENG-1:0]      bridge,      // N17: bridge[e] moves engine e's RX bytes into the TX
+                                             // FIFO of engine (e+1) mod NENG, with no host in the loop
     input  wire [NENG-1:0]      tx_wr,
     input  wire [7:0]           tx_data,
     output wire [NENG-1:0]      tx_full,
@@ -38,6 +40,21 @@ module protoemu_cluster #(
     output wire [NENG*16-1:0]   err_tick,
     output wire [NENG*3-1:0]    err_lane
 );
+    // N17 bridge: one byte per cycle from engine e's RX FIFO to the next engine's
+    // TX FIFO when the source has a byte and the sink has room. Host accesses to
+    // either FIFO take the cycle (the bridge waits), so nothing is lost or doubled.
+    wire [NENG-1:0]   fwd, tx_wr_e, rx_rd_e;
+    wire [NENG*8-1:0] tx_data_e;
+    genvar b;
+    generate for (b = 0; b < NENG; b = b + 1) begin : br
+        localparam integer NX = (b + 1) % NENG;          // sink of this engine's bytes
+        localparam integer PV = (b + NENG - 1) % NENG;   // source feeding this engine
+        assign fwd[b]           = bridge[b] && !rx_empty[b] && !tx_full[NX] && !tx_wr[NX] && !rx_rd[b];
+        assign tx_wr_e[b]       = tx_wr[b] | fwd[PV];
+        assign tx_data_e[b*8 +: 8] = fwd[PV] ? rx_data[PV*8 +: 8] : tx_data;
+        assign rx_rd_e[b]       = rx_rd[b] | fwd[b];
+    end endgenerate
+
     genvar e;
     generate for (e = 0; e < NENG; e = e + 1) begin : eng
         reg [47:0] mem [0:DEPTH-1];
@@ -54,8 +71,8 @@ module protoemu_cluster #(
             .entry(entry[e*8 +: 8]), .wdt(wdt[e*16 +: 16]),
             .mem_addr(a), .mem_dout(dreg),
             .lane_in(lane_in[e*6 +: 6]), .lane_val(lane_val[e*6 +: 6]), .lane_oe(lane_oe[e*6 +: 6]),
-            .tx_wr(tx_wr[e]), .tx_data(tx_data), .tx_full(tx_full[e]),
-            .rx_rd(rx_rd[e]), .rx_data(rx_data[e*8 +: 8]), .rx_empty(rx_empty[e]),
+            .tx_wr(tx_wr_e[e]), .tx_data(tx_data_e[e*8 +: 8]), .tx_full(tx_full[e]),
+            .rx_rd(rx_rd_e[e]), .rx_data(rx_data[e*8 +: 8]), .rx_empty(rx_empty[e]),
             .pc(pc[e*8 +: 8]), .err_count(err_count[e*8 +: 8]), .valid_count(valid_count[e*8 +: 8]),
             .err_latched(err_latched[e]), .err_code(err_code[e*2 +: 2]), .err_pc(err_pc[e*8 +: 8]),
             .err_tick(err_tick[e*16 +: 16]), .err_lane(err_lane[e*3 +: 3]), .halted(halted[e]));

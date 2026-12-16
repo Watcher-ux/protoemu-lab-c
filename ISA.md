@@ -103,6 +103,7 @@ Example sizes: UART 4 rows, SPI mode 0 full duplex 8 rows, I2C write with ACK 21
 * Assembler: `rb` on a row turns on readback; `.lanes` takes up to 6 names.
 * Readback uses the same sample instant as observing, so the same minimum period holds (P >= 4).
 * `run` low holds an engine in its reset state and loads `entry`; the FIFOs keep their contents, so the host can preload TX. Register 0x7E starts several engines on the same cycle.
+* **Bridge (N17).** Register 0x7C, bit e: every byte engine e stores in its RX FIFO moves, one per cycle, into the TX FIFO of engine (e+1) mod NENG, while the source has a byte and the sink has room. A host access to either FIFO takes that cycle and the bridge waits, so no byte is lost or doubled; when the sink is slower, both FIFOs fill and the source engine then stalls or reports an RX overflow like any listener. This composes the both-ways programs: engine 0 runs a protocol as listener, engine 1 runs another (or the same at another speed) as talker, and the chip is a protocol translator with no host in the loop: listen(P1) into talk(P2). The interposer of strategy #11 is this plus a rule that edits bytes on the way (not built).
 
 ## 6. Multiple engines: pins and SRAM (sketch for phase 2)
 

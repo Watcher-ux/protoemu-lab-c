@@ -39,3 +39,6 @@ localparam I2C_STRETCH_ROWS = 4;
 localparam I2C_STRETCH_OD = 3;
 localparam I2C_STRETCH_LSB = 0;
 localparam I2C_STRETCH_EV_A = 0, I2C_STRETCH_EV_B = 0, I2C_STRETCH_EV_M = 0;
+localparam BRIDGE_ROWS = 16;
+localparam BRIDGE_SPI_BASE = 8;
+localparam BRIDGE_SPI_EV = 8;

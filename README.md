@@ -24,6 +24,7 @@ the same rows are a transmitter, a receiver and a protocol checker. See
 | Fetch | fixed turns, always 3 cycles | private port, always 2 cycles |
 | Listener timing | `obs=track`: re-centre on every edge (N14) | fixed timing from the sync edge |
 | Lane polarity (N15) | 4-bit mask in register 7 (with the open-drain mask) | **polarity bit in each lane's pin-map register, next to its pad**; readback lemma also holds with every lane inverted |
+| Engine-to-engine bridge (N17) | no (lab-b has NRZI lanes, N16) | **register 0x7C: engine e's received bytes go straight into the next engine's TX FIFO**, so the chip translates protocols (UART in, SPI out) with no host in the loop |
 | Pins | fixed nibbles + modes | **per-lane pin map: any uio pad, input, output or internal net** |
 | Best at | one program serving talker and listener; drifting streams | I2C arbitration and clock stretching, wide buses, unrelated programs per engine |
 
@@ -65,7 +66,7 @@ Every piece of this repo maps to a step of the protoemu plan (the same plan as t
 | B6 Programs | UART, SPI modes 0-3 (two programs + the SCK lane's polarity bit, N15), I2C write, I2C clock stretching, I2C arbitration in `asm/programs/`; 400 kHz not yet | 1, 5, 7 |
 | B7 Round-trip tests | `test/tb_selfcheck.v` (`make selfcheck`), `test/test.py` | 8 |
 | B8 Formal + gate-level | gate-level: gds workflow `gl_test`; single-row and readback lemmas checked exhaustively in the testbench; SymbiYosys not yet | 8 |
-| C1 Engines share the pins | per-lane pin map, internal nets; SPI next to a stretched clock in `test/test.py` | 5 |
+| C1 Engines share the pins | per-lane pin map, internal nets; SPI next to a stretched clock in `test/test.py`; N17 bridge: UART in -> SPI out and UART -> UART at another speed with no host in the loop (`make selfcheck`, `test_bridge_uart_to_spi`) | 4, 5 |
 | C2 Identify unknown signals | groundwork: three MON engines at three baud guesses (testbench "detector") | 4 |
 | C5 Interposer (maybe) | groundwork: the pin map can put an engine between two pads or internal nets | 4 |
 | E1/E3 Docs, GDS, precheck, GL | `ISA.md`, `docs/info.md`, gds workflow | 6, 9 |
@@ -80,7 +81,7 @@ The layout is protoemu's, from the TT IHP template: `src/project.v` is the top, 
 | `src/protoemu_engine.v` | one engine (48-bit rows, 6 lanes, readback, async `rst_n`) |
 | `src/protoemu_cluster.v` | NENG engines, each with a private program memory |
 | `src/protoemu_spi.v` | host SPI target (mode 0) |
-| `test/tb_selfcheck.v` | **pure-Verilog self-checking testbench** (`make selfcheck`): round trips, broken waveforms, watchdog, detector, lemma, arbitration, clock stretching, readback lemma (plain and with every lane inverted), N15 SPI modes 0-3 vs an independent pin sniffer and reference controller |
+| `test/tb_selfcheck.v` | **pure-Verilog self-checking testbench** (`make selfcheck`): round trips, broken waveforms, watchdog, detector, lemma, arbitration, clock stretching, readback lemma (plain and with every lane inverted), N15 SPI modes 0-3 vs an independent pin sniffer and reference controller, N17 bridge (UART -> SPI checked by a MON engine and the pin sniffer, matched and 6x slower output with full FIFOs; UART -> UART at another speed) |
 | `test/test.py`, `test/tb.v`, `test/Makefile` | template cocotb tests through the pins only (also run on the gate-level netlist) |
 | `asm/pasm.py`, `asm/isa.py`, `asm/programs/` | assembler and row encoding; UART, SPI mode 0, I2C write, clock stretching, arbitration |
 | `asm/gen_mem.py` → `test/programs/` | assembled programs as `.mem` files for the Verilog testbench |
