@@ -21,6 +21,7 @@ project:
     - "protoemu_spi.v"
     - "protoemu_cluster.v"
     - "protoemu_engine.v"
+    - "protoemu_probe.v"
     - "sram_bb.v"
 
 # The pinout of your project. Leave unused pins blank. DO NOT delete or add any pins.

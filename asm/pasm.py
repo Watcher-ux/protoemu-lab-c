@@ -8,7 +8,8 @@ Row items:    shift | soft | frame | nowdt (frame-start wait, no watchdog)
               sync=<lane>:rise|fall|any      edge non-timing parties wait for
               by=A|B                         timing owner (default A)
               t=P0|P1|P2|1                   period select (default 1)
-              obs=edge|full|half             observer timing (default edge)
+              obs=edge|full|half|track       observer timing (default edge); track = re-centre
+                                             on every sync edge (N14)
               ld.A ld.B st.A st.B            FIFO
 Control:      jmp L | jnz c0,L | jnz c1,L | ldc c0,N | ldc c1,N | jf L | jnf L | halt
 Directives:   .lanes n0 .. n5   .opendrain n...   .bitorder lsb|msb
@@ -28,7 +29,7 @@ import isa as pe  # noqa: E402
 OPS = {"-": pe.NOP, "0": pe.C0, "1": pe.C1, "D": pe.DAT}
 PARTY = {"A": pe.A, "B": pe.B}
 EDGES = {"rise": pe.E_RISE, "fall": pe.E_FALL, "any": pe.E_ANY}
-OMODE = {"edge": pe.O_EDGE, "full": pe.O_FULL, "half": pe.O_HALF}
+OMODE = {"edge": pe.O_EDGE, "full": pe.O_FULL, "half": pe.O_HALF, "track": pe.O_TRACK}
 TSEL = {"P0": 0, "P1": 1, "P2": 2, "1": 3}
 FIFO = {"ld.A": pe.F_LD_A, "ld.B": pe.F_LD_B, "st.A": pe.F_ST_A, "st.B": pe.F_ST_B}
 

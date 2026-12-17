@@ -279,3 +279,87 @@ async def test_sram_high_rows_and_write_guard(dut):
     st = await h.status(1)
     assert st["err_count"] == 0 and st["valid"] == 3, st
     assert await h.pop(1, 1) == data
+
+
+async def send_uart_pad(dut, h, pad_bit, data, bit):
+    for b in data:
+        for v in [0] + [(b >> i) & 1 for i in range(8)] + [1, 1]:
+            h.ui = (h.ui & ~(1 << pad_bit)) | (v << pad_bit)
+            dut.ui_in.value = h.ui
+            await ClockCycles(dut.clk, bit)
+
+
+def decode_uart(levels, bit):
+    """Bytes from a sampled UART line (one sample per clock), LSB first, 8N1."""
+    out, t = [], 1
+    while t < len(levels):
+        if levels[t - 1] == 1 and levels[t] == 0:
+            mid = t + bit // 2
+            if mid + 9 * bit >= len(levels):
+                break
+            out.append(sum(levels[mid + (i + 1) * bit] << i for i in range(8)))
+            t = mid + 9 * bit
+        t += 1
+    return out
+
+
+@cocotb.test()
+async def test_interposer_edit_rule(dut):
+    """Idea 3, the interposer: engine 0 receives UART on pad ui_in[3]; the bridge hands
+    each byte to engine 1, which re-sends it as UART on uio[1]; the edit rule (0x78-0x7A,
+    enabled by bit 7 of 0x7C) replaces every 'A' with 'Z' on the way. Decoded from the pad."""
+    h = await setup(dut)
+    uart = load("uart.pasm", 0)
+    await h.write_rows(0, uart.rows)
+    await h.write_regs(0x78, [0x41, 0xFF, 0x5A])
+    await h.write_regs(0x7C, [0x81])
+    assert await h.read_regs(0x78, 3) == [0x41, 0xFF, 0x5A]
+    h.ui |= 1 << 3
+    dut.ui_in.value = h.ui
+    trace = []
+
+    async def sample():
+        while True:
+            await RisingEdge(dut.clk)
+            trace.append((int(dut.uio_in.value) >> 1) & 1)
+    cocotb.start_soon(sample())
+    await start_program(h, 1, uart, "A", 30, pads=[1])
+    await start_program(h, 0, uart, "B", 30, pads=[11])
+    await ClockCycles(dut.clk, 60)
+    data = [0x41, 0x42, 0x41, 0x7E]
+    await send_uart_pad(dut, h, 3, data, 32)
+    await ClockCycles(dut.clk, 12 * 32 + 200)
+    st0, st1 = await h.status(0), await h.status(1)
+    assert st0["err_count"] == 0 and st1["err_count"] == 0, (st0, st1)
+    assert decode_uart(trace, 32) == [0x5A, 0x42, 0x5A, 0x7E], decode_uart(trace, 32)
+    assert await h.read_regs(0xFB, 1) == [2]          # edit count
+
+
+@cocotb.test()
+async def test_identify_unknown_baud(dut):
+    """Idea 2, several listeners: a UART arrives on pad ui_in[3] at a bit time the chip is
+    not told (47 cycles). The edge probe (0x77 = pad 11) measures the shortest gap between
+    edges; engines 1-3 listen at three guesses (32, 48, 72 cycles per bit) at once. Only
+    the 48 guess decodes every byte with no error, and the probe points at it too."""
+    h = await setup(dut)
+    uart = load("uart.pasm", 0)
+    await h.write_rows(0, uart.rows)
+    h.ui |= 1 << 3
+    dut.ui_in.value = h.ui
+    await h.write_regs(0x77, [11])
+    for e, bit in ((1, 32), (2, 48), (3, 72)):
+        await start_program(h, e, uart, "MON", bit - 2, pads=[11])
+    await ClockCycles(dut.clk, 60)
+    data = [0x55, 0x13, 0xC8, 0x6A]                   # 4 bytes: the RX FIFOs are 4 deep
+    await send_uart_pad(dut, h, 3, data, 47)
+    await ClockCycles(dut.clk, 300)
+    gap = sum(v << (8 * i) for i, v in enumerate(await h.read_regs(0xF9, 2)))
+    assert 45 <= gap <= 49, gap
+    clean = []
+    for e in (1, 2, 3):
+        st = await h.status(e)
+        dut._log.info(f"guess engine {e}: {st['valid']} frames, {st['err_count']} errors")
+        if st["err_count"] == 0 and st["valid"] == len(data):
+            clean.append(e)
+    assert clean == [2], clean
+    assert await h.pop(2, len(data)) == data

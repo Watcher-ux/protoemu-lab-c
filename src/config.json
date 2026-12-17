@@ -42,7 +42,9 @@
     "substituting_steps": { "+OpenROAD.GeneratePDN": "Project.ExtendPowerStripes" }
   },
 
-  "//": "lab-c: one 256x48 SRAM per engine (sram0 = engine 0, sram1 = engine 1), side by side at the bottom.",
+  "//": "lab-c: one 256x48 SRAM per engine (sram0-sram3 = engines 0-3). sram0/sram1 sit at the bottom, flipped (FS),",
+  "//": "pins facing up; sram2/sram3 sit above them at y 340.2 unflipped (N), pins facing down, as in Ken Pettit's PRISM",
+  "//": "(its SRAM[1] at (3.36, 340.2) N), so the logic between and above them reaches every macro's pins.",
   "//": "sram1 sits 56 x 11.24 = 14 x 44.96 um to the right of sram0, so its power columns line up with the stripes too.",
   "//": "Macro views straight from the PDK (sg13cmos5l_sram is a link to sg13g2_sram).",
   "//": "The instance sits at the bottom left, flipped (FS) so that its pins (on its bottom edge) face up",
@@ -51,7 +53,9 @@
     "RM_IHPSG13_1P_256x48_c2_bm_bist": {
       "instances": {
         "sram0": { "location": [3.36, 3.78], "orientation": "FS" },
-        "sram1": { "location": [632.80, 3.78], "orientation": "FS" }
+        "sram1": { "location": [632.80, 3.78], "orientation": "FS" },
+        "sram2": { "location": [3.36, 340.20], "orientation": "N" },
+        "sram3": { "location": [632.80, 340.20], "orientation": "N" }
       },
       "gds": ["pdk_dir::libs.ref/sg13cmos5l_sram/gds/RM_IHPSG13_1P_256x48_c2_bm_bist.gds"],
       "lef": ["pdk_dir::libs.ref/sg13cmos5l_sram/lef/RM_IHPSG13_1P_256x48_c2_bm_bist.lef"],
@@ -68,7 +72,11 @@
     "sram0 VPWR VGND VDD! VSS!",
     "sram0 VPWR VGND VDDARRAY! VSS!",
     "sram1 VPWR VGND VDD! VSS!",
-    "sram1 VPWR VGND VDDARRAY! VSS!"
+    "sram1 VPWR VGND VDDARRAY! VSS!",
+    "sram2 VPWR VGND VDD! VSS!",
+    "sram2 VPWR VGND VDDARRAY! VSS!",
+    "sram3 VPWR VGND VDD! VSS!",
+    "sram3 VPWR VGND VDDARRAY! VSS!"
   ],
 
   "//": "PDN: Skip connecting the SRAM by pdngen; it is powered by ExtendPowerStripes instead.",

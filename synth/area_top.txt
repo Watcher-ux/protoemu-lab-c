@@ -1,51 +1,51 @@
 
-10. Printing statistics.
+11. Printing statistics.
 
 === tt_um_watcher_protoemu_c ===
 
         +----------Local Count, excluding submodules.
         |        +-Local Area, excluding submodules.
         |        | 
-     6593        - wires
-    20812        - wire bits
-      698        - public wires
-    14902        - public wire bits
+    14581        - wires
+    47337        - wire bits
+     1451        - public wires
+    34176        - public wire bits
         8        - ports
        43        - port bits
-     7126 1.25E+05 cells
-        4        -   $scopeinfo
-        2        -   RM_IHPSG13_1P_256x48_c2_bm_bist
-      103 1.31E+03   sg13g2_a21o_1
-      373 3.38E+03   sg13g2_a21oi_1
-      103  1.5E+03   sg13g2_a221oi_1
-      769 8.34E+03   sg13g2_a22oi_1
-      179 1.62E+03   sg13g2_and2_1
-       41  520.733   sg13g2_and3_1
-       27   391.91   sg13g2_and4_1
-        1    7.258   sg13g2_buf_1
-     1256 6.15E+04   sg13g2_dfrbpq_1
-      338 1.84E+03   sg13g2_inv_1
-      861 1.56E+04   sg13g2_mux2_1
-       42  1.6E+03   sg13g2_mux4_1
-      692 5.02E+03   sg13g2_nand2_1
-      136 1.23E+03   sg13g2_nand2b_1
-      260  2358.72   sg13g2_nand3_1
-       33  419.126   sg13g2_nand3b_1
-      150  1632.96   sg13g2_nand4_1
-      509 3.69E+03   sg13g2_nor2_1
-      160  1451.52   sg13g2_nor2b_1
-      170  1542.24   sg13g2_nor3_1
-      120 1.31E+03   sg13g2_nor4_1
-      510  4626.72   sg13g2_o21ai_1
-      102  925.344   sg13g2_or2_1
-       16  203.213   sg13g2_or3_1
-        6   87.091   sg13g2_or4_1
-      106 1.54E+03   sg13g2_xnor2_1
-       57  827.366   sg13g2_xor2_1
+    15428 2.49E+05 cells
+        7        -   $scopeinfo
+        4        -   RM_IHPSG13_1P_256x48_c2_bm_bist
+      187  2375.05   sg13g2_a21o_1
+     1077 9.77E+03   sg13g2_a21oi_1
+      213 3.09E+03   sg13g2_a221oi_1
+     1544 1.68E+04   sg13g2_a22oi_1
+      363 3.29E+03   sg13g2_and2_1
+       63   800.15   sg13g2_and3_1
+       36  522.547   sg13g2_and4_1
+       11   79.834   sg13g2_buf_1
+     2433 1.19E+05   sg13g2_dfrbpq_1
+      754  4.1E+03   sg13g2_inv_1
+     1107 2.01E+04   sg13g2_mux2_1
+       84  3.2E+03   sg13g2_mux4_1
+     1902 1.38E+04   sg13g2_nand2_1
+      274 2.49E+03   sg13g2_nand2b_1
+      522 4.74E+03   sg13g2_nand3_1
+       44  558.835   sg13g2_nand3b_1
+      316 3.44E+03   sg13g2_nand4_1
+     1300  9434.88   sg13g2_nor2_1
+      339 3.08E+03   sg13g2_nor2b_1
+      437 3.96E+03   sg13g2_nor3_1
+      246 2.68E+03   sg13g2_nor4_1
+     1540  1.4E+04   sg13g2_o21ai_1
+      187  1.7E+03   sg13g2_or2_1
+       19  241.315   sg13g2_or3_1
+       18  261.274   sg13g2_or4_1
+      266 3.86E+03   sg13g2_xnor2_1
+      135 1.96E+03   sg13g2_xor2_1
 
    Area for cell type $scopeinfo is unknown!
    Area for cell type \RM_IHPSG13_1P_256x48_c2_bm_bist is unknown!
 
-   Chip area for module '\tt_um_watcher_protoemu_c': 124534.935000
-     of which used for sequential elements: 61529.932800 (49.41%)
+   Chip area for module '\tt_um_watcher_protoemu_c': 249430.708800
+     of which used for sequential elements: 119189.750400 (47.78%)
 

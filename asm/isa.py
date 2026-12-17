@@ -16,7 +16,11 @@ ROLE_NAMES = {"A": A, "B": B, "M": MON, "MON": MON}
 # sync edges
 E_NONE, E_RISE, E_FALL, E_ANY = 0, 1, 2, 3
 # observer timing modes
-O_EDGE, O_FULL, O_HALF = 0, 1, 2
+O_EDGE, O_FULL, O_HALF, O_TRACK = 0, 1, 2, 3
+# O_TRACK (strategy N14, ported from lab-b): like O_FULL, but the observer never waits for
+# sync_edge; instead every matching edge on sync_lane during EXEC re-centres
+# the row: before the sample instant it restarts the row count, after it the
+# row ends at once. One bit = one row, so this tracks the talker's bit clock.
 # fifo ops
 F_NONE, F_LD_A, F_LD_B, F_ST_A, F_ST_B = 0, 1, 2, 3, 4
 # control ops

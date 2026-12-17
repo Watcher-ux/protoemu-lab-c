@@ -6,7 +6,7 @@ SIM ?= icarus
 FST ?= -fst # Use more efficient FST format
 TOPLEVEL_LANG ?= verilog
 SRC_DIR = $(PWD)/../src
-PROJECT_SOURCES = project.v protoemu_spi.v protoemu_cluster.v protoemu_engine.v sram_bb.v
+PROJECT_SOURCES = project.v protoemu_spi.v protoemu_cluster.v protoemu_engine.v protoemu_probe.v sram_bb.v
 
 # Behavioural model of the IHP SRAM macro (RTL and gate level simulation), as in
 # TinyTapeout/ttihp-cmos5l-sram-example. SIM also skips the macro's blackbox
@@ -50,7 +50,7 @@ TOPLEVEL = tb
 # List test modules to run, separated by commas and without the .py suffix:
 COCOTB_TEST_MODULES = test
 
-MEMWE_W ?= 3   # lab-c: one write enable per engine (broadcast in the testbench)
+MEMWE_W ?= 4   # lab-c: one write enable per engine (broadcast in the testbench)
 LAB ?= LAB_C
 
 # include cocotb's make rules to take care of the simulator setup
@@ -61,6 +61,6 @@ include $(shell cocotb-config --makefiles)/Makefile.sim
 selfcheck:
 	mkdir -p sim_build
 	iverilog -g2012 -DMEMWE_W=$(MEMWE_W) -D$(LAB) -DFUNCTIONAL -DSIM -I. -o sim_build/selfcheck.vvp tb_selfcheck.v \
-	  $(SRC_DIR)/protoemu_engine.v $(SRC_DIR)/protoemu_cluster.v $(SRAM_MODEL)
+	  $(SRC_DIR)/protoemu_engine.v $(SRC_DIR)/protoemu_cluster.v $(SRC_DIR)/protoemu_probe.v $(SRAM_MODEL)
 	vvp -n sim_build/selfcheck.vvp | tee sim_build/selfcheck.log
 	grep -q "SELFCHECK PASS" sim_build/selfcheck.log

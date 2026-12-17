@@ -24,6 +24,11 @@
 //   SRAM (lab-c)  every engine fetches from the IHP RM_IHPSG13_1P_256x48 behavioural model; a twin
 //                 cluster with the old flip-flop memory runs in lockstep and every output is compared
 //                 on every clock edge of every test (plan B5/D1: same rows, same cycles, FL = 2)
+//   idea 1        N14 obs=track and N16 NRZI lanes, ported from lab-b (Dec 17): long stream at +-4%,
+//                 USB-shaped NRZI pair both ways and against an independent reference talker
+//   idea 2        several listeners: an unknown UART baud found by 3 listeners at 3 guesses plus the
+//                 edge probe; UART vs SPI vs I2C told apart by 3 listeners running different protocols
+//   idea 3        interposer: engine 0 listens, the bridge edits matching bytes, engine 1 re-sends
 //   N15           lane polarity: SPI modes 0-3 from two programs (CPOL = SCK polarity bit), checked
 //                 by an independent sniffer that decodes the pins per the SPI mode definition and by
 //                 an independent reference SPI controller in every mode (plan B6, B7; checklist 1, 5)
@@ -33,7 +38,7 @@
 module tb_selfcheck;
 `include "programs/programs.vh"
     localparam NL   = NLANES;
-    localparam NENG = 3;
+    localparam NENG = 4;               // engine 3 is parked (run_mask) in the older tests
 `ifdef LAB_C
     localparam FL = 2;               // private memory per engine
 `else
@@ -41,6 +46,7 @@ module tb_selfcheck;
 `endif
 
     reg clk = 0, rst_n = 0, run = 0;
+    reg [NENG-1:0] run_mask = 4'b0111;  // engines that start when run goes high
     always #5 clk = ~clk;
 
     reg [1:0]  role [0:NENG-1];
@@ -52,6 +58,9 @@ module tb_selfcheck;
     // N17 bridge tests: per-engine bit order, entry row and lane shift (engine
     // lane i sits on bus lane (i + shift) mod NL, standing in for the top's pin map)
     reg [NENG-1:0]   bridge = 0;
+    reg              edit_en = 0;      // idea 3 edit rule on the bridge
+    reg [7:0]        edit_m = 0, edit_k = 0, edit_r = 0;
+    reg [NENG*NL-1:0] nrzi_v = 0;      // N16 NRZI lane masks, all engines
     reg              per_eng = 0;    // 1 = use lse/ent below instead of lsb / entry 0
     reg [NENG-1:0]   lse = 0;
     reg [8*NENG-1:0] ent = 0;
@@ -75,6 +84,7 @@ module tb_selfcheck;
     wire [NENG*2-1:0]  err_code;
     wire [NENG*16-1:0] err_tick;
     wire [NENG*3-1:0]  err_lane;
+    wire [7:0]         edit_cnt, r_edit_cnt;
 
     // ---------------- wired bus ----------------
     reg [NL-1:0] ext_pull = 0;       // the testbench as an outside device (open drain)
@@ -152,15 +162,16 @@ module tb_selfcheck;
     protoemu_cluster #(.NENG(NENG), .DEPTH(256), .AW(8), .FIFO_AW(4), .EXT_MEM(1)) cl (
         .clk(clk), .rst_n(rst_n), .mem_we({`MEMWE_W{mem_we}}), .mem_waddr(mem_waddr), .mem_wdata(mem_wdata),
         .prog_addr(prog_addr), .prog_data(prog_data),
-        .bridge(bridge), .run({NENG{run}}), .role({role[2], role[1], role[0]}), .p0({p0e[2], p0e[1], p0e[0]}),
-        .p1({NENG{16'd1}}), .p2({NENG{16'd1}}), .wdt({NENG{wdt}}), .od({NENG{od}}), .inv({NENG{inv}}),
-        .lsb_first(per_eng ? lse : {NENG{lsb}}), .errvec({ev[2], ev[1], ev[0]}),
+        .bridge(bridge), .edit_en(edit_en), .edit_m(edit_m), .edit_k(edit_k), .edit_r(edit_r),
+        .edit_clr(1'b0), .run(run ? run_mask : {NENG{1'b0}}), .role({role[3], role[2], role[1], role[0]}), .p0({p0e[3], p0e[2], p0e[1], p0e[0]}),
+        .p1({NENG{16'd1}}), .p2({NENG{16'd1}}), .wdt({NENG{wdt}}), .od({NENG{od}}), .inv({NENG{inv}}), .nrzi(nrzi_v),
+        .lsb_first(per_eng ? lse : {NENG{lsb}}), .errvec({ev[3], ev[2], ev[1], ev[0]}),
         .entry(per_eng ? ent : {NENG{8'd0}}),
         .lane_in(lin), .lane_val(lane_val), .lane_oe(lane_oe),
         .tx_wr(tx_wr), .tx_data(tx_data), .tx_full(tx_full), .rx_rd(rx_rd), .rx_data(rx_data),
         .rx_empty(rx_empty), .pc(pc), .err_count(err_count), .valid_count(valid_count),
         .err_pc(err_pc), .err_latched(err_latched), .halted(halted), .err_code(err_code),
-        .err_tick(err_tick), .err_lane(err_lane));
+        .err_tick(err_tick), .err_lane(err_lane), .edit_count(edit_cnt));
 
     // ---------------- SRAM vs flop lockstep (plan B5/D1) ----------------
     // A twin cluster with the old flip-flop program memory (EXT_MEM = 0) gets the
@@ -178,20 +189,21 @@ module tb_selfcheck;
     protoemu_cluster #(.NENG(NENG), .DEPTH(256), .AW(8), .FIFO_AW(4), .EXT_MEM(0)) twin (
         .clk(clk), .rst_n(rst_n), .mem_we({`MEMWE_W{mem_we}}), .mem_waddr(mem_waddr), .mem_wdata(mem_wdata),
         .prog_addr(), .prog_data({NENG*48{1'b0}}),
-        .bridge(bridge), .run({NENG{run}}), .role({role[2], role[1], role[0]}), .p0({p0e[2], p0e[1], p0e[0]}),
-        .p1({NENG{16'd1}}), .p2({NENG{16'd1}}), .wdt({NENG{wdt}}), .od({NENG{od}}), .inv({NENG{inv}}),
-        .lsb_first(per_eng ? lse : {NENG{lsb}}), .errvec({ev[2], ev[1], ev[0]}),
+        .bridge(bridge), .edit_en(edit_en), .edit_m(edit_m), .edit_k(edit_k), .edit_r(edit_r),
+        .edit_clr(1'b0), .run(run ? run_mask : {NENG{1'b0}}), .role({role[3], role[2], role[1], role[0]}), .p0({p0e[3], p0e[2], p0e[1], p0e[0]}),
+        .p1({NENG{16'd1}}), .p2({NENG{16'd1}}), .wdt({NENG{wdt}}), .od({NENG{od}}), .inv({NENG{inv}}), .nrzi(nrzi_v),
+        .lsb_first(per_eng ? lse : {NENG{lsb}}), .errvec({ev[3], ev[2], ev[1], ev[0]}),
         .entry(per_eng ? ent : {NENG{8'd0}}),
         .lane_in(lin), .lane_val(r_lane_val), .lane_oe(r_lane_oe),
         .tx_wr(tx_wr), .tx_data(tx_data), .tx_full(r_tx_full), .rx_rd(rx_rd), .rx_data(r_rx_data),
         .rx_empty(r_rx_empty), .pc(r_pc), .err_count(r_err_count), .valid_count(r_valid_count),
         .err_pc(r_err_pc), .err_latched(r_err_latched), .halted(r_halted), .err_code(r_err_code),
-        .err_tick(r_err_tick), .err_lane(r_err_lane));
-    wire [NENG*(2*NL + 5*8 + 4 + 2 + 16 + 3)-1:0] sig_dut = {lane_val, lane_oe, rx_data, pc,
-        err_count, valid_count, err_pc, rx_empty, tx_full, err_latched, halted, err_code, err_tick, err_lane};
-    wire [NENG*(2*NL + 5*8 + 4 + 2 + 16 + 3)-1:0] sig_ref = {r_lane_val, r_lane_oe, r_rx_data, r_pc,
+        .err_tick(r_err_tick), .err_lane(r_err_lane), .edit_count(r_edit_cnt));
+    wire [NENG*(2*NL + 5*8 + 4 + 2 + 16 + 3)+7:0] sig_dut = {lane_val, lane_oe, rx_data, pc,
+        err_count, valid_count, err_pc, rx_empty, tx_full, err_latched, halted, err_code, err_tick, err_lane, edit_cnt};
+    wire [NENG*(2*NL + 5*8 + 4 + 2 + 16 + 3)+7:0] sig_ref = {r_lane_val, r_lane_oe, r_rx_data, r_pc,
         r_err_count, r_valid_count, r_err_pc, r_rx_empty, r_tx_full, r_err_latched, r_halted, r_err_code,
-        r_err_tick, r_err_lane};
+        r_err_tick, r_err_lane, r_edit_cnt};
     integer lock_cycles = 0, run_cycles = 0;
     always @(posedge clk) begin
         if (rst_n && !mem_we) begin
@@ -236,9 +248,10 @@ module tb_selfcheck;
         begin
             for (i = 0; i < 256; i = i + 1) img[i] = 0;
             $readmemh(file, img, 0, rows - 1);
-            role[0] = 2'd0; role[1] = 2'd1; role[2] = 2'd2;
-            ev[0] = ea; ev[1] = eb; ev[2] = em;
-            p0e[0] = p; p0e[1] = p; p0e[2] = p; wdt = 16'd4000; od = od_i; lsb = lsb_i; inv = 0;
+            role[0] = 2'd0; role[1] = 2'd1; role[2] = 2'd2; role[3] = 2'd2;
+            ev[0] = ea; ev[1] = eb; ev[2] = em; ev[3] = em; run_mask = 4'b0111; nrzi_v = 0;
+            edit_en = 0; edit_m = 0; edit_k = 0; edit_r = 0;
+            p0e[0] = p; p0e[1] = p; p0e[2] = p; p0e[3] = p; wdt = 16'd4000; od = od_i; lsb = lsb_i; inv = 0;
             bridge = 0; per_eng = 0; lshp = 0; sn_sh = 0;
             write_image(256);
         end
@@ -331,10 +344,10 @@ module tb_selfcheck;
         reg has_dat;
         begin
             fails = 0;
-            role[0] = 2'd0; role[1] = 2'd1; role[2] = 2'd2;
-            ev[0] = 0; ev[1] = 0; ev[2] = 0; wdt = 0; lsb = 0;
+            role[0] = 2'd0; role[1] = 2'd1; role[2] = 2'd2; role[3] = 2'd2;
+            ev[0] = 0; ev[1] = 0; ev[2] = 0; ev[3] = 0; wdt = 0; lsb = 0;
             od = 0; od[1] = 1; od[3] = 1;
-            p0e[0] = P; p0e[1] = P; p0e[2] = P;
+            p0e[0] = P; p0e[1] = P; p0e[2] = P; p0e[3] = P;
             for (c = 0; c < 256; c = c + 1) begin
                 for (o = 0; o < 16; o = o + 1) begin
                     ops = c; pre_ops = 0; has_dat = 0;
@@ -352,7 +365,7 @@ module tb_selfcheck;
                     write_image(3);
                     run = 1;
                     repeat (3 * (P + FL) + 12) @(negedge clk);
-                    if (err_count != 0 || contention != 0 || halted != {NENG{1'b1}}) fails = fails + 1;
+                    if (err_count != 0 || contention != 0 || (halted & run_mask) != run_mask) fails = fails + 1;
                 end
             end
         end
@@ -399,7 +412,67 @@ module tb_selfcheck;
         end
     endtask
 
+    // ---------------- N16: USB-shaped NRZI on a differential pair ----------------
+    // Watches lanes dp=0, dm=1 while usb_on: counts SE1 (both pins high, never
+    // legal) and SE0 cycles (both low: end of packet).
+    reg usb_on = 0;
+    integer usb_se1 = 0, usb_se0 = 0;
+    always @(posedge clk) if (usb_on) begin
+        if (bus[0] && bus[1] && lane_oe[1:0] == 2'b11) usb_se1 = usb_se1 + 1;   // while engine 0 drives
+        if (!bus[0] && !bus[1]) usb_se0 = usb_se0 + 1;
+    end
+    // Independent reference talker: its own NRZI encoder (USB rule: 0 = change
+    // level, 1 = hold), K start, bytes LSB first with no gaps, SE0 SE0 J end.
+    // Drives the pins through ext_pull only (dp, and dm = not dp); bitlen in cycles.
+    reg ru_lvl;
+    task ru_set(input l); begin ru_lvl = l; ext_pull[0] = ~l; ext_pull[1] = l; end endtask
+    task ref_usb(input [23:0] bytes, input integer bitlen, input bad_eop);
+        integer t;
+        begin
+            ru_set(1); repeat (3 * bitlen) @(negedge clk);                  // idle J
+            ru_set(0); repeat (bitlen) @(negedge clk);                      // K
+            for (t = 0; t < 24; t = t + 1) begin
+                if (!bytes[t]) ru_set(~ru_lvl);
+                repeat (bitlen) @(negedge clk);
+            end
+            if (bad_eop) ru_set(1); else begin ext_pull[0] = 1; ext_pull[1] = 1; end   // SE0 (or J)
+            repeat (2 * bitlen) @(negedge clk);
+            ru_set(1); repeat (4 * bitlen) @(negedge clk);                  // J, idle
+        end
+    endtask
+
+    // ---------------- idea 2: edge-timing probe on bus lane 0 ----------------
+    reg         probe_clr = 0;
+    wire [7:0]  probe_edges;
+    wire [15:0] probe_gap;
+    protoemu_probe probe (.clk(clk), .rst_n(rst_n), .clear(probe_clr), .line(bus[0]),
+        .edges(probe_edges), .min_gap(probe_gap));
+
+    // ---------------- independent I2C target (ACKs every byte) ----------------
+    // scl = bus lane 0, sda = bus lane 1. After a START it counts SCL rises; it
+    // pulls SDA low from the SCL fall after the 8th rise to the SCL fall after the
+    // 9th (the ACK bit), for every byte, until a STOP.
+    reg i2c_tgt = 0, it_act = 0, it_scl_q = 1, it_sda_q = 1;
+    integer it_bits = 0;
+    always @(posedge clk) begin
+        if (i2c_tgt) begin
+            if (it_scl_q && bus[0] && it_sda_q && !bus[1] && !ext_pull[1]) begin it_act = 1; it_bits = 0; end
+            else if (it_scl_q && bus[0] && !it_sda_q && bus[1]) begin it_act = 0; ext_pull[1] = 0; end
+            else if (it_act) begin
+                if (!it_scl_q && bus[0]) it_bits = it_bits + 1;
+                if (it_scl_q && !bus[0]) begin
+                    if (it_bits == 8) ext_pull[1] = 1;
+                    else if (it_bits == 9) begin ext_pull[1] = 0; it_bits = 0; end
+                end
+            end
+        end
+        it_scl_q = bus[0]; it_sda_q = bus[1];
+    end
+
+    integer gsel, gbest, L, nedit, e;
+    reg [7:0] ckeep [0:3];
     integer fails_a, fails_b, nb, P, bl, m, sn_wrong;
+    reg [23:0] ub;
     reg [7:0] rb_got;
     reg [7:0] b;
 
@@ -654,8 +727,7 @@ module tb_selfcheck;
         $display("ok  detector: only the engine at the right baud scored 5 clean frames (others %0d/%0d errs)",
                  errc(0), errc(2));
 
-`ifndef LAB_C
-        // ---- N14 (lab-b): long stream, listener clock off by +-4% ----
+        // ---- N14 (idea 1, ported to lab-c Dec 17): long stream, listener clock off by +-4% ----
         for (n = 0; n < 2; n = n + 1) begin
             load("programs/stream.mem", STREAM_ROWS, STREAM_OD, STREAM_LSB, STREAM_EV_A, STREAM_EV_B,
                  STREAM_EV_M, 16'd100);
@@ -686,7 +758,67 @@ module tb_selfcheck;
             if (nb == 0) fail("n14: the fixed-timing listener also decoded the stream (no benefit shown)");
         end
         $display("ok  n14: obs=track decodes a 64-bit stream at +4%% and -4%% clock mismatch; fixed timing fails");
-`endif
+
+        // ---- N16 (idea 1, ported to lab-c Dec 17): NRZI data lanes, USB-shaped packets on a differential pair ----
+        // (a) engine A talks, B listens with its clock 4% off (both signs), MON at nominal
+        for (n = 0; n < 2; n = n + 1) begin
+            load("programs/usb_nrzi.mem", USB_NRZI_ROWS, USB_NRZI_OD, USB_NRZI_LSB, USB_NRZI_EV_A,
+                 USB_NRZI_EV_B, USB_NRZI_EV_M, 16'd100);
+            nrzi_v = {6'b0, 6'b000011, 6'b000011, 6'b000011}; inv = 6'b000010;                 // dp, dm NRZI; dm inverted (N15)
+            p0e[1] = (n == 0) ? 16'd104 : 16'd96;
+            usb_se1 = 0; usb_se0 = 0; usb_on = 1;
+            run = 1;
+            for (j = 0; j < 6; j = j + 1) begin exp_q[j] = $random(seed); push(0, exp_q[j]); end
+            repeat (2 * (3 * (8 * (100 + FL + 4) + 3 * (FL + 1)) + 5 * (100 + FL)) + 600) @(negedge clk);
+            usb_on = 0;
+            expect_clean("n16 round trip", 6);
+            expect_rx(1, "n16 B", 6);
+            expect_rx(2, "n16 MON", 6);
+            if (usb_se1 != 0) fail("n16: SE1 on the pair (dm is not the inverse of dp)");
+            if (usb_se0 < 2 * 180) fail("n16: end-of-packet SE0 missing");
+        end
+        $display("ok  n16: NRZI pair A->B at +4%% and -4%% clock and MON: 2 packets x 3 bytes, no SE1, EOP seen");
+        // (b) independent reference talker (own NRZI encoder, no gaps, +-3% bit length);
+        //     B and engine 0 decode with NRZI on; MON has NRZI off as a control and must not
+        for (n = 0; n < 2; n = n + 1) begin
+            load("programs/usb_nrzi.mem", USB_NRZI_ROWS, USB_NRZI_OD, USB_NRZI_LSB, USB_NRZI_EV_A,
+                 USB_NRZI_EV_B, USB_NRZI_EV_M, 16'd100);
+            nrzi_v = {6'b0, 6'b0, 6'b000011, 6'b000011}; inv = 6'b000010;   // MON: NRZI off (control)
+            role[0] = 2'd2; ev[0] = USB_NRZI_EV_M;       // engine 0 is a second listener here
+            // a bit row lasts P + FL cycles (fetch), so P = nominal bit time - FL
+            p0e[0] = 100 - FL; p0e[1] = 100 - FL; p0e[2] = 100 - FL;
+            run = 1;
+            for (m = 0; m < 4; m = m + 1) begin
+                ub = {$random(seed)} & 24'hFFFFFF;
+                if (m == 0) ub = 24'h000000;                // all transitions
+                if (m == 1) ub = 24'h7E7E7E;                // six-bit runs of holds
+                exp_q[m*3] = ub[7:0]; exp_q[m*3 + 1] = ub[15:8]; exp_q[m*3 + 2] = ub[23:16];
+                ref_usb(ub, (n == 0) ? 97 : 103, 0);
+            end
+            if (errc(0) != 0 || errc(1) != 0) begin
+                $display("FAIL n16 ref at %0d cycles/bit: errs %0d/%0d, B code %0d pc %0d lane %0d, eng0 code %0d pc %0d lane %0d", (n == 0) ? 97 : 103,
+                         errc(0), errc(1), err_code[3:2], err_pc[15:8], err_lane[5:3], err_code[1:0], err_pc[7:0], err_lane[2:0]);
+                $fatal(1);
+            end
+            expect_rx(1, "n16 ref B", 12);
+            expect_rx(0, "n16 ref eng0", 12);
+            nb = 0;
+            for (j = 0; j < 12; j = j + 1) begin
+                if (!rx_empty[2] && rx_data[23:16] !== exp_q[j]) nb = nb + 1;
+                if (!rx_empty[2]) begin rx_rd = 3'b100; @(negedge clk); rx_rd = 0; end
+            end
+            if (nb == 0) fail("n16 ref: the NRZ (non-NRZI) control decoded the NRZI bytes");
+        end
+        $display("ok  n16: independent NRZI talker at 97 and 103 cycles/bit decoded by B and a 2nd listener; NRZ control fails");
+        // (c) broken end of packet (J where SE0 belongs): flagged at eop1, lane dp
+        load("programs/usb_nrzi.mem", USB_NRZI_ROWS, USB_NRZI_OD, USB_NRZI_LSB, USB_NRZI_EV_A,
+             USB_NRZI_EV_B, USB_NRZI_EV_M, 16'd100);
+        nrzi_v = {6'b0, 6'b000011, 6'b000011, 6'b000011}; inv = 6'b000010; role[0] = 2'd2; ev[0] = USB_NRZI_EV_M;
+        p0e[0] = 100 - FL; p0e[1] = 100 - FL; p0e[2] = 100 - FL;
+        run = 1;
+        ref_usb(24'hA5C30F, 100, 1);
+        expect_err(1, "n16 bad EOP", 2'd1, 8'd5, 3'd0);
+        $display("ok  n16: a J in place of SE0 is flagged at the eop1 row on lane dp");
 
 `ifdef LAB_C
         // ---- readback (lab-c): two role-A controllers on one open-drain line ----
@@ -787,6 +919,113 @@ module tb_selfcheck;
         if (!rx_empty[0]) fail("n17 baud bridge: bytes left in engine 0");
         $display("ok  n17: UART at 32 cycles/bit -> bridge -> UART at 53 cycles/bit, 8 bytes, checked by a 3rd engine");
         bridge = 0; per_eng = 0; lshp = 0; sn_sh = 0;
+
+        // ================= idea 3: the interposer (edit rule on the bridge) =================
+        // Engine 0 listens to a reference UART on bus lane 0, the bridge hands its bytes to
+        // engine 1, which re-sends them on bus lane 1 with the edit applied; engine 2 checks
+        // lane 1. Run 0: exact match 'A' -> 'Z'. Run 1: masked match, any byte 0x30-0x3F -> '#'.
+        for (n = 0; n < 2; n = n + 1) begin
+            load("programs/uart.mem", UART_ROWS, UART_OD, UART_LSB, UART_EV_A, UART_EV_B, UART_EV_M, 16'd30);
+            role[0] = 2'd1; role[1] = 2'd0; role[2] = 2'd1;
+            ev[0] = UART_EV_B; ev[1] = UART_EV_A; ev[2] = UART_EV_B;
+            lshp = {3'd0, 3'd1, 3'd1, 3'd0};
+            write_image(256);
+            bridge = 4'b0001; edit_en = 1;
+            if (n == 0) begin edit_m = 8'h41; edit_k = 8'hFF; edit_r = 8'h5A; end
+            else        begin edit_m = 8'h30; edit_k = 8'hF0; edit_r = 8'h23; end
+            run = 1;
+            repeat (60) @(negedge clk);
+            nedit = 0;
+            for (j = 0; j < 12; j = j + 1) begin
+                b = $random(seed);
+                if (j % 3 == 0) b = (n == 0) ? 8'h41 : (8'h30 | (b & 8'h0F));   // every third byte matches
+                if (((b ^ edit_m) & edit_k) == 0) begin exp_q[j] = edit_r; nedit = nedit + 1; end
+                else exp_q[j] = b;
+                ref_uart(b, 30 + FL, 1);
+            end
+            repeat (12 * 11 * (30 + FL) + 400) @(negedge clk);
+            if (errc(0) != 0 || errc(1) != 0 || errc(2) != 0) fail("idea 3 interposer: error");
+            expect_rx(2, "idea 3 interposer", 12);
+            if (edit_cnt != nedit) begin
+                $display("FAIL idea 3: edit count %0d, expected %0d", edit_cnt, nedit); $fatal(1);
+            end
+        end
+        $display("ok  idea 3: interposer: engine 0 listens, the bridge edits ('A'->'Z', then 0x3? -> '#' by mask), engine 1 re-sends, engine 2 checks; 12 bytes x 2, edit count right");
+        bridge = 0; edit_en = 0; lshp = 0;
+
+        // ================= idea 2: several listeners identify an unknown signal =================
+        // (a) Unknown UART baud. A reference UART talks at an unknown bit time; three MON
+        // engines listen at three guesses (40, 60 and 90 cycles per bit) and the probe
+        // measures the shortest gap between edges. Exactly one guess decodes every byte with
+        // no error, and it is the guess nearest the probe's measurement.
+        for (n = 0; n < 3; n = n + 1) begin
+            L = (n == 0) ? 41 : (n == 1) ? 59 : 92;
+            load("programs/uart.mem", UART_ROWS, UART_OD, UART_LSB, UART_EV_A, UART_EV_B, UART_EV_M, 16'd30);
+            role[1] = 2'd2; role[2] = 2'd2; role[3] = 2'd2; ev[1] = UART_EV_M; ev[2] = UART_EV_M; ev[3] = UART_EV_M;
+            p0e[1] = 40 - FL; p0e[2] = 60 - FL; p0e[3] = 90 - FL;
+            write_image(256);
+            run_mask = 4'b1110;
+            probe_clr = 1; @(negedge clk); probe_clr = 0;
+            run = 1;
+            repeat (60) @(negedge clk);
+            for (j = 0; j < 6; j = j + 1) ref_uart((j == 0) ? 8'h55 : $random(seed), L, 1);
+            repeat (200) @(negedge clk);
+            // the host's pick: the guess nearest the shortest measured gap
+            gbest = 1;
+            if ((probe_gap > 60 ? probe_gap - 60 : 60 - probe_gap) < (probe_gap > 40 ? probe_gap - 40 : 40 - probe_gap)) gbest = 2;
+            if ((probe_gap > 90 ? probe_gap - 90 : 90 - probe_gap) < (probe_gap > 60 ? probe_gap - 60 : 60 - probe_gap) && gbest == 2) gbest = 3;
+            gsel = 0;
+            for (e = 1; e < 4; e = e + 1) begin
+                ckeep[e] = (errc(e) == 0 && frames(e) == 6);
+                if (ckeep[e]) gsel = (gsel == 0) ? e : -1;
+            end
+            $display("     baud %0d cycles/bit: probe gap %0d; guess 40: %0d frames %0d errs, 60: %0d/%0d, 90: %0d/%0d",
+                     L, probe_gap, frames(1), errc(1), frames(2), errc(2), frames(3), errc(3));
+            if (gsel != n + 1) fail("idea 2 baud: not exactly the right guess decoded cleanly");
+            if (gbest != n + 1) fail("idea 2 baud: probe measurement points at the wrong guess");
+            if (probe_gap < L - 2 || probe_gap > L + 2) fail("idea 2 baud: probe gap is not one bit time");
+        end
+        $display("ok  idea 2: unknown UART baud (41, 59, 92 cycles/bit) found by 3 listeners at 3 guesses + the edge probe");
+
+        // (b) Unknown protocol. Engine 0 is the unknown device (UART, SPI mode 0 or I2C, as
+        // controller); engines 1-3 all watch the same lines as UART, SPI and I2C listeners
+        // from one image. Only the listener for the protocol actually on the wire counts every
+        // frame with no error. (An independent I2C target in this file ACKs every byte.)
+        for (n = 0; n < 3; n = n + 1) begin
+            for (i = 0; i < 256; i = i + 1) img[i] = 0;
+            $readmemh("programs/ident.mem", img, 0, IDENT_ROWS - 1);
+            role[0] = 2'd0; role[1] = 2'd2; role[2] = 2'd2; role[3] = 2'd2;
+            per_eng = 1; lshp = 0; bridge = 0; nrzi_v = 0; inv = 0;
+            od = 6'b000011; wdt = 16'd4000;
+            ent = {IDENT_I2C_BASE[7:0], IDENT_SPI_BASE[7:0], IDENT_UART_BASE[7:0],
+                   (n == 0) ? IDENT_UART_BASE[7:0] : (n == 1) ? IDENT_SPI_BASE[7:0] : IDENT_I2C_BASE[7:0]};
+            lse = {1'b0, 1'b0, 1'b1, (n == 0) ? 1'b1 : 1'b0};
+            ev[0] = (n == 0) ? IDENT_UART_EV_A : (n == 1) ? IDENT_SPI_EV_A : IDENT_I2C_EV_A;
+            ev[1] = IDENT_UART_EV_M; ev[2] = IDENT_SPI_EV_M; ev[3] = IDENT_I2C_EV_M;
+            p0e[0] = (n == 0) ? 14 : 9; p0e[1] = 14; p0e[2] = 9; p0e[3] = 9;
+            write_image(256);
+            run_mask = 4'b1111; i2c_tgt = (n == 2);
+            run = 1;
+            repeat (60) @(negedge clk);
+            for (j = 0; j < 6; j = j + 1) begin
+                push(0, $random(seed));
+                repeat ((n == 0) ? 11 * 16 + 40 : (n == 1) ? 260 : 10) @(negedge clk);
+            end
+            repeat (3000) @(negedge clk);
+            gsel = 0;
+            for (e = 1; e < 4; e = e + 1) begin
+                ckeep[e] = (errc(e) == 0 && frames(e) == ((n == 2) ? 3 : 6));
+                if (ckeep[e]) gsel = (gsel == 0) ? e : -1;
+            end
+            $display("     %0s on the wire: UART listener %0d frames %0d errs, SPI %0d/%0d, I2C %0d/%0d (device errs %0d)",
+                     (n == 0) ? "UART" : (n == 1) ? "SPI" : "I2C",
+                     frames(1), errc(1), frames(2), errc(2), frames(3), errc(3), errc(0));
+            if (errc(0) != 0) fail("idea 2 protocol: the unknown device itself raised an error");
+            if (gsel != n + 1) fail("idea 2 protocol: not exactly the right listener scored clean");
+            run = 0; i2c_tgt = 0; ext_pull = 0;
+        end
+        $display("ok  idea 2: UART vs SPI vs I2C told apart by 3 listeners running different protocols at once");
+        per_eng = 0; run_mask = 4'b0111; od = 0;
 `endif
 
         // ---- lemma: exhaustive single-row combinations (4 lanes x 4 ops x 2 owners) ----

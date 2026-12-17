@@ -1,45 +1,45 @@
 
-17. Printing statistics.
+18. Printing statistics.
 
 === protoemu_engine ===
 
         +----------Local Count, excluding submodules.
         |        +-Local Area, excluding submodules.
         |        | 
-     1733        - wires
-     7902        - wire bits
-      257        - public wires
-     6407        - public wire bits
-       33        - ports
-      247        - port bits
-     1769 2.89E+04 cells
-       31  393.725   sg13g2_a21o_1
-       98  889.056   sg13g2_a21oi_1
-       21  304.819   sg13g2_a221oi_1
-      110 1.19E+03   sg13g2_a22oi_1
-       59  535.248   sg13g2_and2_1
-       11  139.709   sg13g2_and3_1
-        5   72.576   sg13g2_and4_1
-      277 1.36E+04   sg13g2_dfrbpq_1
-      131  713.059   sg13g2_inv_1
-      132  2.4E+03   sg13g2_mux2_1
-       21   800.15   sg13g2_mux4_1
-      213 1.55E+03   sg13g2_nand2_1
-       45   408.24   sg13g2_nand2b_1
-       54  489.888   sg13g2_nand3_1
+     2019        - wires
+     9327        - wire bits
+      294        - public wires
+     7583        - public wire bits
+       34        - ports
+      253        - port bits
+     2018 3.12E+04 cells
+       36  457.229   sg13g2_a21o_1
+      159 1.44E+03   sg13g2_a21oi_1
+       27   391.91   sg13g2_a221oi_1
+      127 1.38E+03   sg13g2_a22oi_1
+       56  508.032   sg13g2_and2_1
+       12   152.41   sg13g2_and3_1
+        7  101.606   sg13g2_and4_1
+      283 1.39E+04   sg13g2_dfrbpq_1
+      149  811.037   sg13g2_inv_1
+      130  2358.72   sg13g2_mux2_1
+       13  495.331   sg13g2_mux4_1
+      203 1.47E+03   sg13g2_nand2_1
+       62  562.464   sg13g2_nand2b_1
+       81  734.832   sg13g2_nand3_1
        14  177.811   sg13g2_nand3b_1
-       17  185.069   sg13g2_nand4_1
-      136  987.034   sg13g2_nor2_1
-       51  462.672   sg13g2_nor2b_1
-       29  263.088   sg13g2_nor3_1
-       28  304.819   sg13g2_nor4_1
-      177 1.61E+03   sg13g2_o21ai_1
-       24  217.728   sg13g2_or2_1
-       10  127.008   sg13g2_or3_1
-        2    29.03   sg13g2_or4_1
-       55  798.336   sg13g2_xnor2_1
-       18  261.274   sg13g2_xor2_1
+       21  228.614   sg13g2_nand4_1
+      162 1.18E+03   sg13g2_nor2_1
+       64  580.608   sg13g2_nor2b_1
+       65   589.68   sg13g2_nor3_1
+       24  261.274   sg13g2_nor4_1
+      189 1.71E+03   sg13g2_o21ai_1
+       37  335.664   sg13g2_or2_1
+        7   88.906   sg13g2_or3_1
+        6   87.091   sg13g2_or4_1
+       54  783.821   sg13g2_xnor2_1
+       30  435.456   sg13g2_xor2_1
 
-   Chip area for module '\protoemu_engine': 28870.203600
-     of which used for sequential elements: 13569.897600 (47.00%)
+   Chip area for module '\protoemu_engine': 31190.178600
+     of which used for sequential elements: 13863.830400 (44.45%)
 

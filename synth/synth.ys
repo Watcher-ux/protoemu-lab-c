@@ -1,8 +1,8 @@
 # Area estimate (not the TT flow): yosys + abc against the IHP SG13G2 typical
 # liberty (CMOS5L uses the same standard-cell family). No placement, no buffering.
-# The two IHP 256x48 SRAM macros are black boxes here: add 2 x 70,850 um2 for them.
+# The four IHP 256x48 SRAM macros are black boxes here: add 4 x 70,850 um2 for them.
 # Run from this folder: sh synth.sh
-read_verilog -sv ../src/sram_bb.v ../src/protoemu_engine.v ../src/protoemu_cluster.v ../src/protoemu_spi.v ../src/project.v
+read_verilog -sv ../src/sram_bb.v ../src/protoemu_engine.v ../src/protoemu_cluster.v ../src/protoemu_spi.v ../src/protoemu_probe.v ../src/project.v
 synth -flatten -top tt_um_watcher_protoemu_c
 dfflibmap -liberty ihp.lib
 abc -liberty ihp.lib

@@ -32,12 +32,19 @@ module protoemu_cluster #(
     input  wire [NENG*16-1:0]   p0, p1, p2, wdt,
     input  wire [NENG*6-1:0]    od,
     input  wire [NENG*6-1:0]    inv,         // N15 lane polarity (push-pull lanes)
+    input  wire [NENG*6-1:0]    nrzi,        // N16 NRZI data lanes (push-pull lanes)
     input  wire [NENG-1:0]      lsb_first,
     input  wire [NENG*8-1:0]    errvec, entry,
     input  wire [NENG*6-1:0]    lane_in,
     output wire [NENG*6-1:0]    lane_val, lane_oe,
     input  wire [NENG-1:0]      bridge,      // N17: bridge[e] moves engine e's RX bytes into the TX
                                              // FIFO of engine (e+1) mod NENG, with no host in the loop
+    // Interposer edit rule (idea 3): while edit_en, a bridged byte d with
+    // (d & edit_k) == (edit_m & edit_k) is replaced by edit_r on its way through.
+    input  wire                 edit_en,
+    input  wire [7:0]           edit_m, edit_k, edit_r,
+    input  wire                 edit_clr,    // clears edit_count
+    output reg  [7:0]           edit_count,  // bytes replaced (saturates at 255)
     input  wire [NENG-1:0]      tx_wr,
     input  wire [7:0]           tx_data,
     output wire [NENG-1:0]      tx_full,
@@ -55,15 +62,31 @@ module protoemu_cluster #(
     // either FIFO take the cycle (the bridge waits), so nothing is lost or doubled.
     wire [NENG-1:0]   fwd, tx_wr_e, rx_rd_e;
     wire [NENG*8-1:0] tx_data_e;
+    wire [NENG-1:0]   hit;           // hit[b]: the byte offered to engine b matches the edit rule
     genvar b;
     generate for (b = 0; b < NENG; b = b + 1) begin : br
         localparam integer NX = (b + 1) % NENG;          // sink of this engine's bytes
         localparam integer PV = (b + NENG - 1) % NENG;   // source feeding this engine
         assign fwd[b]           = bridge[b] && !rx_empty[b] && !tx_full[NX] && !tx_wr[NX] && !rx_rd[b];
         assign tx_wr_e[b]       = tx_wr[b] | fwd[PV];
-        assign tx_data_e[b*8 +: 8] = fwd[PV] ? rx_data[PV*8 +: 8] : tx_data;
+        wire [7:0] src = rx_data[PV*8 +: 8];
+        assign hit[b] = edit_en && ((src & edit_k) == (edit_m & edit_k));
+        assign tx_data_e[b*8 +: 8] = fwd[PV] ? (hit[b] ? edit_r : src) : tx_data;
         assign rx_rd_e[b]       = rx_rd[b] | fwd[b];
     end endgenerate
+
+    // edits made this cycle: a forwarded byte into engine b that hit the rule
+    integer q;
+    reg [7:0] nedit;
+    always @* begin
+        nedit = 8'd0;
+        for (q = 0; q < NENG; q = q + 1)
+            if (fwd[(q + NENG - 1) % NENG] && hit[q]) nedit = nedit + 8'd1;
+    end
+    always @(posedge clk or negedge rst_n)
+        if (!rst_n) edit_count <= 8'd0;
+        else if (edit_clr) edit_count <= 8'd0;
+        else if (nedit != 8'd0) edit_count <= (edit_count > 8'd255 - nedit) ? 8'd255 : edit_count + nedit;
 
     genvar e;
     generate for (e = 0; e < NENG; e = e + 1) begin : eng
@@ -87,7 +110,7 @@ module protoemu_cluster #(
         protoemu_engine #(.FIFO_AW(FIFO_AW), .FL(2)) u (
             .clk(clk), .rst_n(rst_n), .run(run[e]),
             .role(role[e*2 +: 2]), .p0(p0[e*16 +: 16]), .p1(p1[e*16 +: 16]), .p2(p2[e*16 +: 16]),
-            .od(od[e*6 +: 6]), .inv(inv[e*6 +: 6]), .lsb_first(lsb_first[e]), .errvec(errvec[e*8 +: 8]),
+            .od(od[e*6 +: 6]), .inv(inv[e*6 +: 6]), .nrzi(nrzi[e*6 +: 6]), .lsb_first(lsb_first[e]), .errvec(errvec[e*8 +: 8]),
             .entry(entry[e*8 +: 8]), .wdt(wdt[e*16 +: 16]),
             .mem_addr(a), .mem_dout(dreg),
             .lane_in(lane_in[e*6 +: 6]), .lane_val(lane_val[e*6 +: 6]), .lane_oe(lane_oe[e*6 +: 6]),

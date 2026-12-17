@@ -1,5 +1,6 @@
 // protoemu engine, lab-c variant (ISA v0.1-W48): 48-bit rows, 6 lanes, a 3-bit
 // sync lane and a readback bit (rb: the engine also checks the lanes it drives).
+// Ported from lab-b (Dec 17): obs=track (N14, omode 3) and NRZI data lanes (N16).
 // Cycle-exact against model/protoemu.py with fetch_latency=FL. In lab-c every
 // engine has its own program memory, so FL = 2 (synchronous read).
 // Async active-low reset (rst_n); `run` low holds the engine in its reset state (FIFOs excepted)
@@ -23,6 +24,9 @@ module protoemu_engine #(
     input  wire [5:0]  od,           // open-drain lanes
     input  wire [5:0]  inv,          // N15 lane polarity: push-pull lanes are inverted at the pin
                                      // (both directions, readback included); ignored on open-drain lanes
+    input  wire [5:0]  nrzi,         // N16 line coding (ported from lab-b): D ops on these push-pull
+                                     // lanes are NRZI (0 = transition, 1 = no transition, USB rule);
+                                     // constants 0/1 stay raw line states (SE0, J, K)
     input  wire        lsb_first,
     input  wire [7:0]  errvec,
     input  wire [7:0]  entry,
@@ -63,6 +67,8 @@ module protoemu_engine #(
     reg [5:0]  s1, s2;
     reg [5:0]  lv;                   // logical lane values (lane_val before polarity)
     wire [5:0] pol = inv & ~od;      // N15: effective polarity, push-pull lanes only
+    wire [5:0] nz = nrzi & ~od;      // N16: effective NRZI lanes, push-pull only
+    reg  [5:0] nl;                   // N16: logical line level at this lane's last sample or drive
     assign lane_val = lv ^ pol;
     reg [7:0]  sr_a, sr_b;
     reg        inbit_a, inbit_b;
@@ -94,12 +100,16 @@ module protoemu_engine #(
     function me(input [1:0] rl, input p); me = (rl == {1'b0, p}); endfunction
 
     wire        i_town     = me(role, r_town);
-    wire        needs_sync = (r_sedge != 2'd0) && !i_town;
-    wire        f_needs_sync = (mem_dout[23:22] != 2'd0) && !me(role, mem_dout[24]);
+    wire        needs_sync = (r_sedge != 2'd0) && !i_town && (r_omode != 2'd3);
+    wire        f_needs_sync = (mem_dout[23:22] != 2'd0) && !me(role, mem_dout[24]) &&
+                               (mem_dout[28:27] != 2'd3);
     wire [15:0] P = (r_tsel == 2'd0) ? p0 : (r_tsel == 2'd1) ? p1 : (r_tsel == 2'd2) ? p2 : 16'd1;
     wire [15:0] half = {1'b0, P[15:1]};
-    wire        timed_obs = (r_omode == 2'd1) || (r_omode == 2'd2);
-    wire [15:0] dur = (i_town || r_omode == 2'd1) ? P : (r_omode == 2'd2) ? half + 16'd1 : 16'd1;
+    wire        timed_obs = (r_omode != 2'd0);
+    wire [15:0] dur = (i_town || r_omode == 2'd1 || r_omode == 2'd3) ? P :
+                      (r_omode == 2'd2) ? half + 16'd1 : 16'd1;
+    // obs=track (N14, ported from lab-b): observer re-centres on every sync edge during EXEC
+    wire        tracks = (r_omode == 2'd3) && (r_sedge != 2'd0) && !i_town;
     wire        has_sample = i_town || timed_obs || needs_sync;
     wire [15:0] sample_at = (i_town || timed_obs) ? half : 16'd0;
 
@@ -111,15 +121,20 @@ module protoemu_engine #(
     wire [5:0] prv = s2 ^ pol;
     wire [7:0] e_r = {2'b00, cur & ~prv};     // sync lanes 6 and 7: never an edge
     wire [7:0] e_f = {2'b00, ~cur & prv};
+    // N16: NRZI view for D captures: 1 = no change since the last sample of the lane
+    wire [5:0] dcur = (cur & ~nz) | (~(cur ^ nl) & nz);
     wire sync_hit = ((r_sedge == 2'd1 || r_sedge == 2'd3) && e_r[r_slane]) ||
                     ((r_sedge == 2'd2 || r_sedge == 2'd3) && e_f[r_slane]);
 
     // ---------------- exec this cycle ----------------
     wire exec_now = (state == S_EXEC) || (state == S_SYNC && sync_hit);
-    wire [15:0] ecnt = (state == S_SYNC) ? 16'd0 : cnt;
+    wire trk_hit  = tracks && (state == S_EXEC) && (cnt != 16'd0) && sync_hit;
+    wire trk_rst  = trk_hit && (cnt <= sample_at);
+    wire trk_end  = trk_hit && (cnt >  sample_at);
+    wire [15:0] ecnt = (state == S_SYNC || trk_rst) ? 16'd0 : cnt;
     wire do_drive  = exec_now && (ecnt == 16'd0);
-    wire do_sample = exec_now && has_sample && (ecnt == sample_at);
-    wire last      = exec_now && (ecnt + 16'd1 >= dur);
+    wire do_sample = exec_now && has_sample && !trk_end && (ecnt == sample_at);
+    wire last      = exec_now && (trk_end || (ecnt + 16'd1 >= dur));
 
     // sampling: hard mismatch lane (lowest index), soft mismatch, captured bits
     reg        hard_mm, soft_mm, cap_a_v, cap_b_v, cap_a, cap_b, chk, exp_v;
@@ -146,8 +161,8 @@ module protoemu_engine #(
         // DAT captures: the model processes lanes 0..3 in order, last one wins
         for (i = 0; i < 6; i = i + 1) begin
             if (op_of(row, i) == DAT && r_shift && !me(role, own_of(row, i)) && !hard_mm) begin
-                if (own_of(row, i) == 1'b0) begin cap_a_v = 1'b1; cap_a = cur[i]; end
-                else begin cap_b_v = 1'b1; cap_b = cur[i]; end
+                if (own_of(row, i) == 1'b0) begin cap_a_v = 1'b1; cap_a = dcur[i]; end
+                else begin cap_b_v = 1'b1; cap_b = dcur[i]; end
             end
         end
     end
@@ -241,6 +256,9 @@ module protoemu_engine #(
                     end else begin
                         drv_val[d] = (op_of(row, d) == C1) ||
                                      (op_of(row, d) == DAT && (own_of(row, d) ? out_b : out_a));
+                        // N16: an NRZI data bit is a transition (0) or a hold (1)
+                        if (op_of(row, d) == DAT && nz[d])
+                            drv_val[d] = (own_of(row, d) ? out_b : out_a) ? lv[d] : ~lv[d];
                         drv_oe[d]  = 1'b1;
                     end
                 end else
@@ -248,6 +266,17 @@ module protoemu_engine #(
             end
         end
     end
+
+    // N16: lanes this row observes (other party's op) take the sampled level
+    reg [5:0] obs_m;
+    always @* begin
+        obs_m = 6'd0;
+        for (d = 0; d < 6; d = d + 1)
+            if (op_of(row, d) != NOP && !me(role, own_of(row, d))) obs_m[d] = 1'b1;
+    end
+    wire [5:0] own_m = drv_oe & ~obs_m;   // lanes this engine drives in this row
+    wire [5:0] nl_drv = do_drive  ? ((nl & ~own_m) | (drv_val & own_m)) : nl;
+    wire [5:0] nl_nxt = do_sample ? ((nl_drv & ~obs_m) | (cur & obs_m)) : nl_drv;
 
     // FIFO storage: no reset needed (pointers and counts are reset)
     always @(posedge clk) begin
@@ -258,14 +287,14 @@ module protoemu_engine #(
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             state <= S_FETCH; cnt <= 0; pc <= 8'd0; row <= 0;  // entry is loaded while run=0 (no async load of a variable)
-            s1 <= 6'h3F; s2 <= 6'h3F; lv <= 6'h3F; lane_oe <= 6'h00;
+            s1 <= 6'h3F; s2 <= 6'h3F; lv <= 6'h3F; lane_oe <= 6'h00; nl <= 6'h3F;
             sr_a <= 0; sr_b <= 0; inbit_a <= 0; inbit_b <= 0; c0 <= 0; c1 <= 0; flag <= 0;
             err_count <= 0; valid_count <= 0; err_latched <= 0; err_code <= 0; err_pc <= 0;
             err_tick <= 0; err_lane <= 3'd7; halted <= 0; tick <= 0;
             tx_n <= 0; rx_n <= 0; tx_rp <= 0; tx_wp <= 0; rx_rp <= 0; rx_wp <= 0;
         end else if (!run) begin
             state <= S_FETCH; cnt <= 0; pc <= entry; row <= 0;
-            s1 <= 6'h3F; s2 <= 6'h3F; lv <= 6'h3F; lane_oe <= 6'h00;
+            s1 <= 6'h3F; s2 <= 6'h3F; lv <= 6'h3F; lane_oe <= 6'h00; nl <= 6'h3F;
             sr_a <= 0; sr_b <= 0; inbit_a <= 0; inbit_b <= 0; c0 <= 0; c1 <= 0; flag <= 0;
             err_count <= 0; valid_count <= 0; err_latched <= 0; err_code <= 0; err_pc <= 0;
             err_tick <= 0; err_lane <= 3'd7; halted <= 0; tick <= 0;
@@ -289,6 +318,8 @@ module protoemu_engine #(
                 lv <= drv_val;
                 lane_oe  <= drv_oe;
             end
+            // N16 line level per lane: drivers take what they drive, observers what they sample
+            nl <= nl_nxt;
             if (do_sample && cap_a_v) inbit_a <= cap_a;
             if (do_sample && cap_b_v) inbit_b <= cap_b;
             if (do_sample && r_soft)  flag <= soft_mm;

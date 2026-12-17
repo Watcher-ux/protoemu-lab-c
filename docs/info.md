@@ -17,6 +17,11 @@ programs. Each engine has its own program memory (one 256-row IHP SRAM
 macro per engine), and every lane goes through a pin map to any uio pad, input, output or
 one of 8 internal nets (on-chip loopback).
 
+Four engines. Ansh's three ideas are all in: programs that run both ways
+(with drift tracking and NRZI lanes as well as readback), several listeners at
+once with an edge probe that measures an unknown bit time, and an interposer
+that edits bytes as they cross the engine-to-engine bridge.
+
 ## How to test
 
 Talk to the chip over SPI mode 0 on `ui_in[0..2]` (SCK, CS_n, MOSI) and
