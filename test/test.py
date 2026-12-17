@@ -246,3 +246,36 @@ async def test_bridge_uart_to_spi(dut):
     got = [sum(bits[8 * k + i] << (7 - i) for i in range(8)) for k in range(len(bits) // 8)]
     assert got == data, got
     assert await h.pop(1, len(data)) == [0xFF] * len(data)   # nobody drives MISO
+
+
+@cocotb.test()
+async def test_sram_high_rows_and_write_guard(dut):
+    """Each engine has its own 256x48 IHP SRAM. The row page register (0x7B) reaches rows
+    above 31: a UART program at row 200 runs on both engines. A row write to a running
+    engine is ignored (the SRAM's one port is busy fetching), so the program keeps working."""
+    h = await setup(dut)
+    base = 200
+    prog = load("uart.pasm", base)
+    await h.write_regs(0x7B, [base >> 5])
+    assert await h.read_regs(0x7B, 1) == [base >> 5]
+    await h.write_rows(base & 31, prog.rows)         # broadcast, rows 200..
+    await h.write_regs(0x7B, [0])
+    await h.write_rows(0, [0] * len(prog.rows))      # rows 0.. stay empty: a wrong page would fail
+    await start_program(h, 1, prog, "B", 30, pads=[24], base=base)
+    await start_program(h, 0, prog, "A", 30, pads=[24], base=base)
+    data = [0x3C, 0xC3]
+    await h.push(0, data)
+    await ClockCycles(dut.clk, 12 * 33 * len(data) + 300)
+    st = await h.status(1)
+    assert st["err_count"] == 0 and st["valid"] == len(data), st
+    assert st["pc"] >= base, st
+    assert await h.pop(1, len(data)) == data
+    # overwrite the running program with zeros: ignored while the engine runs
+    await h.write_regs(0x7B, [base >> 5])
+    await h.write_rows(base & 31, [0] * len(prog.rows), eng=1)
+    data = [0x81]
+    await h.push(0, data)
+    await ClockCycles(dut.clk, 12 * 33 * len(data) + 300)
+    st = await h.status(1)
+    assert st["err_count"] == 0 and st["valid"] == 3, st
+    assert await h.pop(1, 1) == data

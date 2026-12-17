@@ -13,7 +13,10 @@
  *   ignores engines), 24-31 internal nets n0-n7 (pull-up, not on pins: loopback).
  * Host commands (byte 0 = command, byte 1 = address, then data):
  *   0x01 write program rows, 6 bytes per row, little-endian.
- *        address = {broadcast, engine[1:0], row[4:0]}; broadcast writes every engine
+ *        address = {broadcast, engine[1:0], row[4:0]}; broadcast writes every engine.
+ *        Row bits 7:5 come from the row page register 0x7B, so 256 rows per engine.
+ *        Rows are written only while that engine is stopped (its SRAM's one port
+ *        is then free); a row write to a running engine is ignored.
  *   0x02 write registers from <addr>     0x03 read registers from <addr>
  *   0x04 push bytes to engine <addr> TX FIFO     0x05 pop bytes from engine <addr> RX FIFO
  * Registers (engine e at 0x20*e): 0 role, 1-2 P0, 3-4 P1, 5-6 P2, 7 open-drain mask
@@ -21,6 +24,7 @@
  *   16-21 lanes 0-5: bits 4:0 pad, bit 7 polarity (N15: inverted at the pin, push-pull only).
  *   0x7E (write): run mask, bit e = run engine e (starts
  *   several engines on the same cycle).
+ *   0x7B (read/write): row page, bits 2:0 = row bits 7:5 for command 0x01.
  *   0x7C (read/write): N17 bridge mask, bit e = move engine e's received bytes
  *   straight into the next engine's TX FIFO (bit 0: engine 0 -> 1, bit 1: 1 -> 0).
  * Status (read only, 0x80 + 0x20*e): 0 pc, 1 err_count, 2 valid_count,
@@ -41,7 +45,7 @@ module tt_um_watcher_protoemu_c (
     input  wire       rst_n     // reset_n - low to reset
 );
     localparam NENG = 2, NL = 6;
-    localparam DEPTH = 32, AW = 5;
+    localparam DEPTH = 256, AW = 8;   // one IHP 256x48 SRAM per engine (plan B5/D1)
 
     // ---------------- host SPI ----------------
     wire [7:0] cmd, addr, ptr, wr_ptr, wr_data;
@@ -77,9 +81,15 @@ module tt_um_watcher_protoemu_c (
         if (!rst_n) bridge <= 0;
         else if (wr_stb && cmd == 8'h02 && wr_ptr == 8'h7C) bridge <= wr_data[NENG-1:0];
 
+    // ---------------- row page (row bits 7:5 for command 0x01) ----------------
+    reg [2:0] page;
+    always @(posedge clk or negedge rst_n)
+        if (!rst_n) page <= 0;
+        else if (wr_stb && cmd == 8'h02 && wr_ptr == 8'h7B) page <= wr_data[2:0];
+
     // ---------------- program rows (private memory per engine) ----------------
     reg [2:0]  bc;
-    reg [4:0]  rp;
+    reg [7:0]  rp;
     reg [1:0]  rsel;          // {broadcast, engine}
     reg [39:0] stage;
     reg [NENG-1:0] mem_we;
@@ -90,12 +100,12 @@ module tt_um_watcher_protoemu_c (
             bc <= 0; rp <= 0; rsel <= 0; stage <= 0; mem_we <= 0; mem_waddr <= 0; mem_wdata <= 0;
         end else begin
             mem_we <= 0;
-            if (frame_start) begin bc <= 0; rp <= addr[4:0]; rsel <= {addr[7], addr[5]}; end
+            if (frame_start) begin bc <= 0; rp <= {page, addr[4:0]}; rsel <= {addr[7], addr[5]}; end
             else if (wr_stb && cmd == 8'h01) begin
                 if (bc == 3'd5) begin
                     mem_we <= rsel[1] ? {NENG{1'b1}} : (2'b01 << rsel[0]);
-                    mem_waddr <= {3'd0, rp}; mem_wdata <= {wr_data, stage};
-                    rp <= rp + 5'd1; bc <= 0;
+                    mem_waddr <= rp; mem_wdata <= {wr_data, stage};
+                    rp <= rp + 8'd1; bc <= 0;
                 end else begin
                     stage[bc*8 +: 8] <= wr_data; bc <= bc + 3'd1;
                 end
@@ -138,8 +148,34 @@ module tt_um_watcher_protoemu_c (
     wire [NENG-1:0] tx_wr = (wr_stb && cmd == 8'h04) ? (2'b01 << addr[0]) : 2'b00;
     wire [NENG-1:0] rx_rd = (rd_stb && cmd == 8'h05) ? (2'b01 << addr[0]) : 2'b00;
 
-    protoemu_cluster #(.NENG(NENG), .DEPTH(DEPTH), .AW(AW), .FIFO_AW(2)) cl (
+    // ---------------- program SRAMs: one IHP RM_IHPSG13_1P_256x48 per engine ----------------
+    // Single port. Each clock edge it either writes a loader row (engine stopped)
+    // or reads the row at the engine's fetch address into its output register,
+    // exactly where the flop version's read register sat: same word, same cycle,
+    // FL = 2, so every engine still fetches one row per row boundary with no
+    // added cycles. Instance names sram0/sram1 are used in src/config.json.
+    wire [NENG*8-1:0]  prog_addr;
+    wire [NENG*48-1:0] prog_data;
+    wire [NENG-1:0]    sw = mem_we & ~run;   // row writes only to stopped engines
+    reg men_q;                               // macro enabled out of reset (registered)
+    always @(posedge clk) men_q <= rst_n;
+
+    RM_IHPSG13_1P_256x48_c2_bm_bist sram0 (
+        .A_CLK(clk), .A_MEN(men_q), .A_WEN(sw[0]), .A_REN(~sw[0]),
+        .A_ADDR(sw[0] ? mem_waddr : prog_addr[7:0]), .A_DIN(mem_wdata), .A_DLY(1'b1),
+        .A_DOUT(prog_data[47:0]), .A_BM({48{1'b1}}),
+        .A_BIST_CLK(1'b0), .A_BIST_EN(1'b0), .A_BIST_MEN(1'b0), .A_BIST_WEN(1'b0),
+        .A_BIST_REN(1'b0), .A_BIST_ADDR(8'd0), .A_BIST_DIN(48'd0), .A_BIST_BM(48'd0));
+    RM_IHPSG13_1P_256x48_c2_bm_bist sram1 (
+        .A_CLK(clk), .A_MEN(men_q), .A_WEN(sw[1]), .A_REN(~sw[1]),
+        .A_ADDR(sw[1] ? mem_waddr : prog_addr[15:8]), .A_DIN(mem_wdata), .A_DLY(1'b1),
+        .A_DOUT(prog_data[95:48]), .A_BM({48{1'b1}}),
+        .A_BIST_CLK(1'b0), .A_BIST_EN(1'b0), .A_BIST_MEN(1'b0), .A_BIST_WEN(1'b0),
+        .A_BIST_REN(1'b0), .A_BIST_ADDR(8'd0), .A_BIST_DIN(48'd0), .A_BIST_BM(48'd0));
+
+    protoemu_cluster #(.NENG(NENG), .DEPTH(DEPTH), .AW(AW), .FIFO_AW(2), .EXT_MEM(1)) cl (
         .clk(clk), .rst_n(rst_n), .mem_we(mem_we), .mem_waddr(mem_waddr), .mem_wdata(mem_wdata),
+        .prog_addr(prog_addr), .prog_data(prog_data),
         .bridge(bridge), .run(run), .role(role), .p0(p0), .p1(p1), .p2(p2), .wdt(wdt), .od(od), .inv(inv),
         .lsb_first(lsb_first), .errvec(errvec), .entry(entry),
         .lane_in(lane_in), .lane_val(lane_val), .lane_oe(lane_oe),
@@ -181,6 +217,8 @@ module tt_um_watcher_protoemu_c (
             rd_data = 8'hC2;
         else if (ptr == 8'h7C)
             rd_data = {{(8-NENG){1'b0}}, bridge};
+        else if (ptr == 8'h7B)
+            rd_data = {5'd0, page};
         else if (!ptr[7] && re)
             rd_data = cfg[{ee, ptr[4:0]}];
         else if (ptr[7] && re)

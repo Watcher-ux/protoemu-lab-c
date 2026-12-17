@@ -6,7 +6,14 @@ SIM ?= icarus
 FST ?= -fst # Use more efficient FST format
 TOPLEVEL_LANG ?= verilog
 SRC_DIR = $(PWD)/../src
-PROJECT_SOURCES = project.v protoemu_spi.v protoemu_cluster.v protoemu_engine.v
+PROJECT_SOURCES = project.v protoemu_spi.v protoemu_cluster.v protoemu_engine.v sram_bb.v
+
+# Behavioural model of the IHP SRAM macro (RTL and gate level simulation), as in
+# TinyTapeout/ttihp-cmos5l-sram-example. SIM also skips the macro's blackbox
+# declaration in src/sram_bb.v.
+SRAM_MODEL = $(PWD)/sram_model/RM_IHPSG13_1P_256x48_c2_bm_bist.v $(PWD)/sram_model/RM_IHPSG13_1P_core_behavioral_bm_bist.v
+VERILOG_SOURCES += $(SRAM_MODEL)
+COMPILE_ARGS += -DFUNCTIONAL -DSIM
 
 ifneq ($(GATES),yes)
 
@@ -19,8 +26,6 @@ else
 # Gate level simulation:
 SIM_BUILD				= sim_build/gl
 COMPILE_ARGS    += -DGL_TEST
-COMPILE_ARGS    += -DFUNCTIONAL
-COMPILE_ARGS    += -DSIM
 # Cell models for the PDK in $(PDK) (ihp-sg13cmos5l or ihp-sg13g2), e.g. sg13cmos5l_stdcell.v
 PDK ?= ihp-sg13cmos5l
 PDK_CELL_PREFIX = $(patsubst ihp-%,%,$(PDK))
@@ -55,7 +60,7 @@ include $(shell cocotb-config --makefiles)/Makefile.sim
 # and MON engines; fails on the first mismatch. Run: make selfcheck
 selfcheck:
 	mkdir -p sim_build
-	iverilog -g2012 -DMEMWE_W=$(MEMWE_W) -D$(LAB) -I. -o sim_build/selfcheck.vvp tb_selfcheck.v \
-	  $(SRC_DIR)/protoemu_engine.v $(SRC_DIR)/protoemu_cluster.v
+	iverilog -g2012 -DMEMWE_W=$(MEMWE_W) -D$(LAB) -DFUNCTIONAL -DSIM -I. -o sim_build/selfcheck.vvp tb_selfcheck.v \
+	  $(SRC_DIR)/protoemu_engine.v $(SRC_DIR)/protoemu_cluster.v $(SRAM_MODEL)
 	vvp -n sim_build/selfcheck.vvp | tee sim_build/selfcheck.log
 	grep -q "SELFCHECK PASS" sim_build/selfcheck.log

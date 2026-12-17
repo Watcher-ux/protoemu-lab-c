@@ -99,7 +99,7 @@ Example sizes: UART 4 rows, SPI mode 0 full duplex 8 rows, I2C write with ACK 21
 
 ## 5b. lab-c specifics
 
-* Each engine has a private program memory (32 x 48 flip-flops for now) with a synchronous read: fetch latency 2.
+* Each engine has a private program memory: one IHP `RM_IHPSG13_1P_256x48` SRAM (256 rows), single port, synchronous read: fetch latency 2, the same as the earlier flip-flop memory, cycle for cycle. Rows are written with command 0x01 only while that engine is stopped; register 0x7B holds row bits 7:5.
 * Assembler: `rb` on a row turns on readback; `.lanes` takes up to 6 names.
 * Readback uses the same sample instant as observing, so the same minimum period holds (P >= 4).
 * `run` low holds an engine in its reset state and loads `entry`; the FIFOs keep their contents, so the host can preload TX. Register 0x7E starts several engines on the same cycle.

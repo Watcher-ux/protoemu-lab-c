@@ -1,15 +1,22 @@
 // lab-c: NENG engines, each with its OWN program memory (DEPTH x 48 bits).
 // No sharing, no turns: every engine reads its memory through a synchronous
-// read register (FL = 2, as a per-engine SRAM macro would behave), so engines
-// run unrelated programs with no effect on each other's timing.
-// Program memories are flip-flops for now, pending the SRAM macro choice.
+// read (FL = 2), so engines run unrelated programs with no effect on each
+// other's timing.
+// EXT_MEM = 0: the memories are flip-flops in here (reference model, and the
+//   testbench's lockstep twin). EXT_MEM = 1: the memories are outside (one IHP
+//   RM_IHPSG13_1P_256x48 SRAM per engine in the top, plan step B5/D1): this module
+//   hands out each engine's fetch address on prog_addr and takes the word the
+//   SRAM latched at the same clock edge on prog_data. The SRAM's read register
+//   is the flop version's dreg, so the engine sees the same word on the same
+//   cycle and FL stays 2: no extra wait state.
 `default_nettype none
 
 module protoemu_cluster #(
     parameter NENG    = 2,
     parameter DEPTH   = 32,          // rows per engine (power of two, <= 256)
     parameter AW      = 5,           // log2(DEPTH)
-    parameter FIFO_AW = 2
+    parameter FIFO_AW = 2,
+    parameter EXT_MEM = 0            // 1 = program memories outside (SRAM macros)
 ) (
     input  wire                 clk,
     input  wire                 rst_n,
@@ -17,6 +24,9 @@ module protoemu_cluster #(
     input  wire [NENG-1:0]      mem_we,
     input  wire [7:0]           mem_waddr,
     input  wire [47:0]          mem_wdata,
+    // EXT_MEM = 1: per-engine fetch address out, registered read data in
+    output wire [NENG*8-1:0]    prog_addr,
+    input  wire [NENG*48-1:0]   prog_data,
     input  wire [NENG-1:0]      run,
     input  wire [NENG*2-1:0]    role,
     input  wire [NENG*16-1:0]   p0, p1, p2, wdt,
@@ -57,12 +67,22 @@ module protoemu_cluster #(
 
     genvar e;
     generate for (e = 0; e < NENG; e = e + 1) begin : eng
-        reg [47:0] mem [0:DEPTH-1];
-        reg [47:0] dreg;
-        wire [7:0] a;
-        always @(posedge clk) begin
-            if (mem_we[e]) mem[mem_waddr[AW-1:0]] <= mem_wdata;
-            dreg <= mem[a[AW-1:0]];
+        wire [7:0]  a;
+        wire [47:0] dreg;
+        assign prog_addr[e*8 +: 8] = a;
+        if (EXT_MEM) begin : ext
+            assign dreg = prog_data[e*48 +: 48];
+            if (e == 0) begin : unused_w
+                wire _unused = &{1'b0, mem_we, mem_waddr, mem_wdata};
+            end
+        end else begin : flops
+            reg [47:0] mem [0:DEPTH-1];
+            reg [47:0] dq;
+            always @(posedge clk) begin
+                if (mem_we[e]) mem[mem_waddr[AW-1:0]] <= mem_wdata;
+                dq <= mem[a[AW-1:0]];
+            end
+            assign dreg = dq;
         end
         protoemu_engine #(.FIFO_AW(FIFO_AW), .FL(2)) u (
             .clk(clk), .rst_n(rst_n), .run(run[e]),

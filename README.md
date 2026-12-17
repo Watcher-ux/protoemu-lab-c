@@ -61,8 +61,8 @@ Every piece of this repo maps to a step of the protoemu plan (the same plan as t
 | B2 Listen semantics | engine roles; readback extends checking to the driver's own lanes | 2 |
 | B3 Reference model | replaced by the Verilog testbench (`test/tb_selfcheck.v`) | 8 |
 | B4 Assembler / toolchain | `asm/pasm.py` (`rb`, 6 lanes), `asm/isa.py`, `asm/gen_mem.py` | 7 |
-| B5 Engine RTL | `src/protoemu_engine.v`, `src/protoemu_cluster.v` (private memories, flops for now), `src/protoemu_spi.v` loader, pin map in `src/project.v` | 2, 6 |
-| D1 Fits 8x4, 60 MHz? | `synth/` (~371k µm²), gds workflow; still at 50 MHz | 6 |
+| B5 Engine RTL | `src/protoemu_engine.v`, `src/protoemu_cluster.v`, one IHP `RM_IHPSG13_1P_256x48` SRAM per engine in `src/project.v` (`src/sram_bb.v`, power step from the Tiny Tapeout CMOS5L SRAM example), `src/protoemu_spi.v` loader, pin map | 2, 6 |
+| D1 Fits 8x4, 60 MHz? | `synth/`, gds workflow at 60 MHz (`CLOCK_PERIOD` 16.667 ns) with the two SRAM macros | 6 |
 | B6 Programs | UART, SPI modes 0-3 (two programs + the SCK lane's polarity bit, N15), I2C write, I2C clock stretching, I2C arbitration in `asm/programs/`; 400 kHz not yet | 1, 5, 7 |
 | B7 Round-trip tests | `test/tb_selfcheck.v` (`make selfcheck`), `test/test.py` | 8 |
 | B8 Formal + gate-level | gate-level: gds workflow `gl_test`; single-row and readback lemmas checked exhaustively in the testbench; SymbiYosys not yet | 8 |
@@ -91,15 +91,27 @@ The layout is protoemu's, from the TT IHP template: `src/project.v` is the top, 
 ## Numbers (Dec 13 2026, yosys + abc, typical corner, before placement)
 
 * One engine: 1,820 cells, about 29,100 µm² (lab-b's engine: about 27,300 µm²).
-* Whole top (2 engines, 2 x 32 x 48 flop images, SPI host, pin map): 17,230 cells,
+* Whole top before the SRAM (2 engines, 2 x 32 x 48 flop images, SPI host, pin map): 17,230 cells,
   about 370,800 µm² (lab-b: about 300,300 µm²). 8x4 tiles are about 1,000,000 µm².
+  With the SRAM (Dec 17): 7,126 cells, about 124,500 µm² of logic plus 2 x 70,850 µm² macros
+  (about 266,000 µm², 22% of the 8x4 core); real placed numbers are in the gds run summary.
 
 ## Status and open decisions
 
-* **Program memories are flip-flops (32 rows each) for now.** The IHP SRAM macro
-  choice is still open; one macro per engine is what this variant would need.
-* Clock: `src/config.json` still has the template's 20 ns (50 MHz); the board runs
-  at 60 MHz.
+* **Program memory (Dec 17): one IHP `RM_IHPSG13_1P_256x48_c2_bm_bist` SRAM per engine**
+  (256 rows each, 70,850 µm² per macro), hooked up the way the Tiny Tapeout example
+  `TinyTapeout/ttihp-cmos5l-sram-example` does it: `src/sram_bb.v` black box, `MACROS` and
+  `PDN_MACRO_CONNECTIONS` in `src/config.json`, `src/pdn_cfg.tcl`, and the
+  `Project.ExtendPowerStripes` step (`librelane_plugin_sram_pdn.py`, `odb_stripes.py`).
+  The macro has one port: each edge it writes a loader row or reads the engine's next row
+  into its output register, which is exactly where the flop version's read register sat.
+  So the fetch is still 2 cycles per row (FL = 2), with no added cycle, and each engine
+  fetches on its own. Rows are written only while that engine is stopped; a row write
+  to a running engine is ignored. Register 0x7B (row page) reaches rows 32-255.
+* `test/tb_selfcheck.v` runs the old flip-flop build as a twin in lockstep and compares
+  every output on every clock edge of every test (about 590,000 running cycles): the
+  SRAM build behaves identically, cycle for cycle.
+* Clock: 60 MHz (`CLOCK_PERIOD` 16.667 ns), the board's clock.
 
 ## Run it
 

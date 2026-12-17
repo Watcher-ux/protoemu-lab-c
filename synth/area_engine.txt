@@ -1,5 +1,5 @@
 
-16. Printing statistics.
+17. Printing statistics.
 
 === protoemu_engine ===
 

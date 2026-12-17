@@ -13,8 +13,8 @@ changes.
 This is lab-c, one of two variants. Rows are 48 bits: 6 lanes, and a readback
 bit that makes the driver check its own lanes too. That one bit turns bus
 fights, multi-controller arbitration and I2C clock stretching into ordinary
-programs. Each engine has its own program memory (32 rows, flip-flops for
-now), and every lane goes through a pin map to any uio pad, input, output or
+programs. Each engine has its own program memory (one 256-row IHP SRAM
+macro per engine), and every lane goes through a pin map to any uio pad, input, output or
 one of 8 internal nets (on-chip loopback).
 
 ## How to test
