@@ -107,7 +107,7 @@ Example sizes: UART 4 rows, SPI mode 0 full duplex 8 rows, I2C write with ACK 21
 * **Edit rule (idea 3).** Registers 0x78 (m), 0x79 (k), 0x7A (r); bit 7 of 0x7C turns it on. A bridged byte `d` with `(d & k) == (m & k)` goes into the sink's TX FIFO as `r`; any other byte goes through unchanged. k = 0xFF matches one byte value, k = 0xF0 a whole range. 0xFB reads how many bytes were edited (it saturates at 255); a write to 0x7C clears it. The rule costs no cycle: it sits on the wire between the two FIFOs.
 * **Edge probe (idea 2).** Register 0x77 picks one of the 32 pads (0-7 uio, 8-15 ui_in, 16-23 uo_out, 24-31 internal nets); a write also clears the probe. After a 3-flop synchronizer it counts edges (0xF8, saturates at 255) and keeps the shortest gap between two edges in clock cycles (0xF9 low, 0xFA high, 0xFFFF before the second edge). For a UART that gap is one bit time, so the host learns the baud rate without being told; the listeners at their guesses confirm it.
 * **N14 and N16 in lab-c (idea 1).** `obs=track` (omode 3) and the NRZI lane mask (register 15) work as in lab-b; see lab-b's ISA for the exact rules.
-* Four engines: register addresses 0x00-0x7F hold 32 bytes per engine (bits 6:5 pick the engine); FIFO commands take the engine in address bits 1:0.
+* Four engines: register addresses 0x00-0x7F give 32 addresses per engine (bits 6:5 pick the engine); bytes 0-21 exist, bytes 22-31 ignore writes and read 0; FIFO commands take the engine in address bits 1:0.
 
 ## 6. Multiple engines: pins and SRAM (sketch for phase 2)
 

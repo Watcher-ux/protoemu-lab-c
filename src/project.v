@@ -65,24 +65,27 @@ module tt_um_watcher_protoemu_c (
         .wr_stb(wr_stb), .wr_data(wr_data), .rd_stb(rd_stb), .frame_start(frame_start),
         .rd_data(rd_data));
 
-    // ---------------- config registers (32 bytes per engine) ----------------
-    reg [7:0] cfg [0:NENG*32-1];
+    // ---------------- config registers (22 bytes per engine, at e*32 + 0..21) ----------------
+    // Bytes 22-31 of each engine's block are not built: writes are ignored and reads return 0
+    // (Dec 18 layout fix: they cost about 320 flops and a wide read mux that nothing used).
+    localparam NCFG = 22;
+    reg [7:0] cfg [0:NENG*NCFG-1];   // engine e byte i at e*NCFG + i
     integer e, i, p;
     integer ce, ci;    // loop variables used only in the clocked config block
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             for (ce = 0; ce < NENG; ce = ce + 1)
-                for (ci = 0; ci < 32; ci = ci + 1)
+                for (ci = 0; ci < NCFG; ci = ci + 1)
                     // default map: engines 0-1 lanes 0-3 on uio[4e..4e+3], lanes 4-5 on internal
                     // nets n0-n3; engines 2-3 all lanes on internal nets n4-n7
-                    cfg[ce*32+ci] <= (ci >= 16 && ci < 20 && ce < 2) ? (ce*4 + ci - 16) :
+                    cfg[ce*NCFG+ci] <= (ci >= 16 && ci < 20 && ce < 2) ? (ce*4 + ci - 16) :
                                      (ci >= 20 && ci < 22 && ce < 2) ? (24 + ce*2 + ci - 20) :
                                      (ci >= 16 && ci < 22) ? (28 + (ci - 16) % 4) : 8'd0;
         end else if (wr_stb && cmd == 8'h02 && wr_ptr == 8'h7E) begin
             for (ce = 0; ce < NENG; ce = ce + 1)      // run mask: start engines together
-                cfg[ce*32+13] <= {7'd0, wr_data[ce]};
-        end else if (wr_stb && cmd == 8'h02 && !wr_ptr[7] && wr_ptr[6:5] < NENG)
-            cfg[{wr_ptr[6:5], wr_ptr[4:0]}] <= wr_data;
+                cfg[ce*NCFG+13] <= {7'd0, wr_data[ce]};
+        end else if (wr_stb && cmd == 8'h02 && !wr_ptr[7] && wr_ptr[6:5] < NENG && wr_ptr[4:0] < NCFG)
+            cfg[wr_ptr[6:5]*NCFG + wr_ptr[4:0]] <= wr_data;
     end
 
     // ---------------- N17 bridge mask, edit rule (idea 3), probe pad (idea 2) ----------------
@@ -145,20 +148,20 @@ module tt_um_watcher_protoemu_c (
     wire [4:0] pad_of [0:NENG*NL-1];
     genvar g, l;
     generate for (g = 0; g < NENG; g = g + 1) begin : cfgw
-        assign role[g*2 +: 2]    = cfg[g*32+0][1:0];
-        assign p0[g*16 +: 16]    = {cfg[g*32+2], cfg[g*32+1]};
-        assign p1[g*16 +: 16]    = {cfg[g*32+4], cfg[g*32+3]};
-        assign p2[g*16 +: 16]    = {cfg[g*32+6], cfg[g*32+5]};
-        assign od[g*NL +: NL]    = cfg[g*32+7][NL-1:0];
-        assign lsb_first[g]      = cfg[g*32+8][0];
-        assign errvec[g*8 +: 8]  = cfg[g*32+9];
-        assign entry[g*8 +: 8]   = cfg[g*32+10];
-        assign wdt[g*16 +: 16]   = {cfg[g*32+12], cfg[g*32+11]};
-        assign run[g]            = cfg[g*32+13][0];
-        assign nrzi[g*NL +: NL]  = cfg[g*32+15][NL-1:0];  // N16 NRZI data lanes
+        assign role[g*2 +: 2]    = cfg[g*NCFG+0][1:0];
+        assign p0[g*16 +: 16]    = {cfg[g*NCFG+2], cfg[g*NCFG+1]};
+        assign p1[g*16 +: 16]    = {cfg[g*NCFG+4], cfg[g*NCFG+3]};
+        assign p2[g*16 +: 16]    = {cfg[g*NCFG+6], cfg[g*NCFG+5]};
+        assign od[g*NL +: NL]    = cfg[g*NCFG+7][NL-1:0];
+        assign lsb_first[g]      = cfg[g*NCFG+8][0];
+        assign errvec[g*8 +: 8]  = cfg[g*NCFG+9];
+        assign entry[g*8 +: 8]   = cfg[g*NCFG+10];
+        assign wdt[g*16 +: 16]   = {cfg[g*NCFG+12], cfg[g*NCFG+11]};
+        assign run[g]            = cfg[g*NCFG+13][0];
+        assign nrzi[g*NL +: NL]  = cfg[g*NCFG+15][NL-1:0];  // N16 NRZI data lanes
         for (l = 0; l < NL; l = l + 1) begin : pm
-            assign pad_of[g*NL+l] = cfg[g*32+16+l][4:0];
-            assign inv[g*NL+l]    = cfg[g*32+16+l][7];      // N15 lane polarity
+            assign pad_of[g*NL+l] = cfg[g*NCFG+16+l][4:0];
+            assign inv[g*NL+l]    = cfg[g*NCFG+16+l][7];      // N15 lane polarity
         end
     end endgenerate
 
@@ -273,8 +276,8 @@ module tt_um_watcher_protoemu_c (
         else if (ptr == 8'hFB) rd_data = edit_count;
         else if (ptr == 8'h7B)
             rd_data = {5'd0, page};
-        else if (!ptr[7] && re)
-            rd_data = cfg[{ee, ptr[4:0]}];
+        else if (!ptr[7] && re && ptr[4:0] < NCFG)
+            rd_data = cfg[ee*NCFG + ptr[4:0]];
         else if (ptr[7] && re)
             case (ptr[3:0])
                 4'd0: rd_data = pc[ee*8 +: 8];

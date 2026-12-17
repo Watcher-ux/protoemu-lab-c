@@ -124,10 +124,17 @@ The layout is protoemu's, from the TT IHP template: `src/project.v` is the top, 
   (about 266,000 µm², 22% of the 8x4 core); real placed numbers are in the gds run summary.
 * Four engines and ideas 1-3 (Dec 17): 15,428 cells, about 249,400 µm² of logic plus
   4 x 70,850 µm² macros (about 532,800 µm², 44% of the 8x4 core); one engine about 31,200 µm².
+  Dec 18, unused config bytes dropped: about 226,500 µm² of logic (about 509,900 µm² with the macros, 42%).
 
 ## Status and open decisions
 
-* **Four engines (Dec 17, ideas 1-3).** Macros at the four corners of the left half of the core.
+* **Four engines (Dec 17, ideas 1-3), floorplan of Dec 18.** The first 4-engine layout (macros over the left
+  half, two of them at mid-height) could not be routed: its global route was overfull from the start and detailed
+  routing ran into the 6-hour Actions limit. All 43 tile pins sit at x 29-191 on the top edge, so the macros now keep
+  clear of the left 450 um: two at the bottom with pins up, two at the top with pins down, the logic in the
+  full-height left column and the band between them. A local OpenROAD place and global route of this design shows
+  0 overfull cells (the old floorplan: 17,811). Each engine's config block keeps the 22 bytes it uses (bytes 22-31
+  read 0), 320 flops fewer. `GRT_ALLOW_CONGESTION` is 0, so an overfull route now fails in minutes.
 * **Program memory (Dec 17): one IHP `RM_IHPSG13_1P_256x48_c2_bm_bist` SRAM per engine**
   (256 rows each, 70,850 µm² per macro), hooked up the way the Tiny Tapeout example
   `TinyTapeout/ttihp-cmos5l-sram-example` does it: `src/sram_bb.v` black box, `MACROS` and

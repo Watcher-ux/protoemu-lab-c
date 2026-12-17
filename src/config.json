@@ -13,7 +13,8 @@
 
   "//": "PL_TARGET_DENSITY_PCT - You can increase this if Global Placement fails with error GPL-0302.",
   "//": "Users have reported that values up to 80 worked well for them.",
-  "PL_TARGET_DENSITY_PCT": 60,
+  "//": "lab-c (Dec 18): 45 spreads the cells over the free area; the local route check had the least overflow here.",
+  "PL_TARGET_DENSITY_PCT": 45,
 
   "//": "CLOCK_PERIOD - Increase this in case you are getting setup time violations.",
   "//": "The value is in nanoseconds, so 20ns == 50MHz. lab-c runs at the board's 60 MHz (16.667 ns).",
@@ -42,20 +43,22 @@
     "substituting_steps": { "+OpenROAD.GeneratePDN": "Project.ExtendPowerStripes" }
   },
 
-  "//": "lab-c: one 256x48 SRAM per engine (sram0-sram3 = engines 0-3). sram0/sram1 sit at the bottom, flipped (FS),",
-  "//": "pins facing up; sram2/sram3 sit above them at y 340.2 unflipped (N), pins facing down, as in Ken Pettit's PRISM",
-  "//": "(its SRAM[1] at (3.36, 340.2) N), so the logic between and above them reaches every macro's pins.",
-  "//": "sram1 sits 56 x 11.24 = 14 x 44.96 um to the right of sram0, so its power columns line up with the stripes too.",
+  "//": "lab-c: one 256x48 SRAM per engine (sram0-sram3 = engines 0-3). Dec 18 floorplan (the Dec 17 one, with sram2/sram3",
+  "//": "at y 340.2 over the left half, could not be routed: 35,040 overfull global-route cells). All 43 tile pins sit at",
+  "//": "x 29-191 on the top edge, so the macros keep clear of the left 450 um and of the top-left corner:",
+  "//": "sram0/sram1 at the bottom, flipped (FS), pins facing up; sram2/sram3 at the top (y 585.9 = 3.78 + 154 rows),",
+  "//": "unflipped (N), pins facing down. The logic sits in one block: the full-height left column, next to the pins,",
+  "//": "and the band between the two macro rows that every macro's pins face. x = 3.36 + k x 44.96 (k = 10, 24) keeps",
+  "//": "each macro's power columns under the PDN stripes (PDN_V* below). Local OpenROAD global route on this floorplan:",
+  "//": "0 overfull cells (the Dec 17 floorplan: 17,811 with the same check).",
   "//": "Macro views straight from the PDK (sg13cmos5l_sram is a link to sg13g2_sram).",
-  "//": "The instance sits at the bottom left, flipped (FS) so that its pins (on its bottom edge) face up",
-  "//": "towards the logic. x = 3.36 puts the macro's power columns right under the PDN stripes (defined by PDN_V* below).",
   "MACROS": {
     "RM_IHPSG13_1P_256x48_c2_bm_bist": {
       "instances": {
-        "sram0": { "location": [3.36, 3.78], "orientation": "FS" },
-        "sram1": { "location": [632.80, 3.78], "orientation": "FS" },
-        "sram2": { "location": [3.36, 340.20], "orientation": "N" },
-        "sram3": { "location": [632.80, 340.20], "orientation": "N" }
+        "sram0": { "location": [452.96, 3.78], "orientation": "FS" },
+        "sram1": { "location": [1082.40, 3.78], "orientation": "FS" },
+        "sram2": { "location": [452.96, 585.90], "orientation": "N" },
+        "sram3": { "location": [1082.40, 585.90], "orientation": "N" }
       },
       "gds": ["pdk_dir::libs.ref/sg13cmos5l_sram/gds/RM_IHPSG13_1P_256x48_c2_bm_bist.gds"],
       "lef": ["pdk_dir::libs.ref/sg13cmos5l_sram/lef/RM_IHPSG13_1P_256x48_c2_bm_bist.lef"],
@@ -116,7 +119,9 @@
   "//": "Absolute die size",
   "FP_SIZING": "absolute",
 
-  "GRT_ALLOW_CONGESTION": 1,
+  "//": "lab-c (Dec 18): 0, so a layout whose global route is overfull fails at that step in minutes instead of",
+  "//": "running detailed routing into the 6-hour Actions limit (what happened to the Dec 17 4-engine build).",
+  "GRT_ALLOW_CONGESTION": 0,
 
   "IO_PIN_H_LENGTH": 2,
   "IO_PIN_V_LENGTH": 2,
