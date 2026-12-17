@@ -34,8 +34,11 @@
   "//": "======== IHP SRAM macro (RM_IHPSG13_1P_256x48_c2_bm_bist) ========",
 
   "//": "Insert the Project.ExtendPowerStripes step (librelane_plugin_sram_pdn.py) after the PDN generator.",
+  "//": "SramClassic (librelane_plugin_sram_lef.py, from Ken Pettit's PRISM) is Classic with the SRAM LEF's Metal4",
+  "//": "obstruction band between VDD! and VDDARRAY! trimmed (no metal there in the GDS): without it the IR-drop",
+  "//": "step reports every stripe across the band as a short (PSM-0043 / PSM-0069), as the Dec 17 first runs did.",
   "meta": {
-    "flow": "Classic",
+    "flow": "SramClassic",
     "substituting_steps": { "+OpenROAD.GeneratePDN": "Project.ExtendPowerStripes" }
   },
 
